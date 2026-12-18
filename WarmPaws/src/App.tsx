@@ -1,6 +1,11 @@
 import { RouterProvider } from 'react-router-dom'
 import { router } from '@/app/router'
+import { WarmPawsStoreProvider } from '@/services/dataStore'
 
 export default function App() {
-  return <RouterProvider router={router} />
+  return (
+    <WarmPawsStoreProvider>
+      <RouterProvider router={router} />
+    </WarmPawsStoreProvider>
+  )
 }

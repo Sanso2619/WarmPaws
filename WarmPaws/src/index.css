@@ -1,38 +1,172 @@
 @import 'tailwindcss';
+@import 'leaflet/dist/leaflet.css';
 
 @theme {
-  --font-sans: system-ui, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-serif: 'Newsreader', Georgia, Cambria, 'Times New Roman', serif;
+  --font-sans: 'DM Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* WarmPaws palette: warm ambers/oranges for actions and emphasis. */
-  --color-paw-50: #fff7ed;
-  --color-paw-100: #ffedd5;
-  --color-paw-200: #fed7aa;
-  --color-paw-500: #f97316;
-  --color-paw-600: #ea580c;
-  --color-paw-700: #c2410c;
-  --color-paw-900: #7c2d12;
+  /* Editorial WarmPaws palette */
+  --color-ivory-50: #fcfbf7;
+  --color-ivory-100: #f6f2e9;
+  --color-ivory-200: #ede6d6;
+  --color-ivory-300: #ddd4be;
+
+  --color-forest-950: #10201a;
+  --color-forest-900: #172d25;
+  --color-forest-800: #1f3b32;
+  --color-forest-700: #2b4f43;
+  --color-forest-600: #3d6b5b;
+  --color-forest-200: #c3d5ce;
+  --color-forest-100: #e2ebe7;
+
+  --color-charcoal-950: #121514;
+  --color-charcoal-900: #1a1e1d;
+  --color-charcoal-800: #262c2a;
+  --color-charcoal-700: #3c4441;
+  --color-charcoal-500: #555f5b;
+  --color-charcoal-400: #707975;
+  --color-charcoal-200: #d4dad7;
+
+  --color-ice-50: #f1f6f9;
+  --color-ice-100: #e0ecf2;
+  --color-ice-200: #c6dbe6;
+  --color-ice-400: #789db3;
+  --color-ice-600: #42697f;
+  --color-ice-900: #182b37;
+
+  --color-rescue-50: #fdf4ef;
+  --color-rescue-100: #fae3d6;
+  --color-rescue-200: #f2c0a5;
+  --color-rescue-500: #d6622f;
+  --color-rescue-600: #c44f1e;
+  --color-rescue-700: #9e3d15;
+  --color-rescue-900: #5c220b;
+
+  /* Backward-compatible aliases */
+  --color-paw-50: #f6f2e9;
+  --color-paw-100: #ede6d6;
+  --color-paw-200: #ddd4be;
+  --color-paw-500: #d6622f;
+  --color-paw-600: #c44f1e;
+  --color-paw-700: #9e3d15;
+  --color-paw-900: #1f3b32;
 }
 
 @layer base {
   html {
     color-scheme: light;
+    scroll-behavior: smooth;
+    background-color: var(--color-ivory-100);
+    color: var(--color-charcoal-900);
+    font-family: var(--font-sans);
+    font-size: 16px;
   }
 
   body {
     margin: 0;
     min-height: 100svh;
-    background-color: var(--color-paw-50);
-    color: #0f172a;
-    font-family: var(--font-sans);
+    background-color: var(--color-ivory-100);
+    color: var(--color-charcoal-900);
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
   }
 
   #root {
     min-height: 100svh;
   }
 
+  h1, h2, h3, .font-editorial {
+    font-family: var(--font-serif);
+    font-feature-settings: 'liga' 1, 'kern' 1;
+  }
+
+  ::selection {
+    background-color: var(--color-forest-800);
+    color: var(--color-ivory-50);
+  }
+
   :focus-visible {
-    outline: 3px solid var(--color-paw-700);
+    outline: 2px solid var(--color-rescue-600);
     outline-offset: 2px;
+  }
+
+  input, select, textarea, button {
+    font-family: var(--font-sans);
+  }
+}
+
+/* Editorial hairline dividers */
+.hairline-rule {
+  border-color: rgba(26, 30, 29, 0.14);
+}
+
+.hairline-rule-light {
+  border-color: rgba(246, 242, 233, 0.22);
+}
+
+/* Leaflet map refinements */
+.leaflet-container {
+  font-family: var(--font-sans);
+  background-color: var(--color-ice-100);
+  z-index: 1;
+}
+
+.leaflet-control-zoom a {
+  background-color: var(--color-ivory-50) !important;
+  color: var(--color-charcoal-900) !important;
+  border-color: rgba(26, 30, 29, 0.16) !important;
+}
+
+.leaflet-control-zoom a:hover {
+  background-color: var(--color-ivory-200) !important;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 8px;
+  background-color: var(--color-ivory-50);
+  color: var(--color-charcoal-900);
+  box-shadow: 0 12px 28px rgba(18, 21, 20, 0.18);
+  border: 1px solid rgba(26, 30, 29, 0.12);
+}
+
+.leaflet-popup-tip {
+  background-color: var(--color-ivory-50);
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background-color: rgba(252, 251, 247, 0.88) !important;
+  color: #3c4441 !important;
+}
+
+/* Subtle pulsing ring for browser current-location marker */
+@keyframes wp-pulse-ring {
+  0% {
+    transform: translate(-50%, -50%) scale(0.75);
+    opacity: 0.7;
+  }
+  70% {
+    transform: translate(-50%, -50%) scale(1.9);
+    opacity: 0;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.9);
+    opacity: 0;
+  }
+}
+
+.wp-user-loc-pulse {
+  animation: wp-pulse-ring 2.2s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .wp-user-loc-pulse {
+    animation: none;
   }
 }

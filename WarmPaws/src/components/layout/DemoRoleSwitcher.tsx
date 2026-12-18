@@ -1,33 +1,45 @@
 import { NavLink } from 'react-router-dom'
 
-const ROLES = [
-  { to: '/citizen', label: 'Citizen' },
-  { to: '/volunteer', label: 'Volunteer' },
-  { to: '/admin', label: 'Admin / NGO' },
+const VIEWS = [
+  { to: '/citizen', label: 'Rescue' },
+  { to: '/volunteer', label: 'Shelter' },
+  { to: '/protect', label: 'Protect' },
+  { to: '/admin', label: 'Predict' },
 ] as const
 
-// Demo-only navigation between role views. This is NOT authentication.
-export default function DemoRoleSwitcher() {
+interface DemoRoleSwitcherProps {
+  onNavigate?: () => void
+  orientation?: 'row' | 'column'
+}
+
+export default function DemoRoleSwitcher({
+  onNavigate,
+  orientation = 'row',
+}: DemoRoleSwitcherProps) {
   return (
-    <nav aria-label="Demo role switcher" className="flex flex-col gap-1">
-      <span className="text-xs font-medium uppercase tracking-wide text-paw-900">
-        Demo role (no login yet)
-      </span>
-      <ul className="m-0 flex list-none gap-1 p-0">
-        {ROLES.map((role) => (
-          <li key={role.to}>
+    <nav aria-label="WarmPaws sections">
+      <ul
+        className={[
+          'm-0 flex list-none p-0',
+          orientation === 'column' ? 'flex-col gap-1.5' : 'flex-wrap items-center gap-1',
+        ].join(' ')}
+      >
+        {VIEWS.map((view) => (
+          <li key={view.to}>
             <NavLink
-              to={role.to}
+              to={view.to}
+              onClick={onNavigate}
               className={({ isActive }) =>
                 [
-                  'inline-block rounded-md px-3 py-1.5 text-sm font-medium no-underline',
+                  'block rounded-full px-4 py-2 text-sm font-medium no-underline transition-colors',
+                  orientation === 'row' ? 'md:py-1.5 md:text-[13px]' : '',
                   isActive
-                    ? 'bg-paw-700 text-white'
-                    : 'bg-white text-paw-900 ring-1 ring-paw-200 hover:bg-paw-100',
+                    ? 'bg-forest-800 text-ivory-50'
+                    : 'bg-transparent text-charcoal-700 hover:bg-ivory-200 hover:text-charcoal-900',
                 ].join(' ')
               }
             >
-              {role.label}
+              {view.label}
             </NavLink>
           </li>
         ))}

@@ -1,20 +1,25 @@
-import { createBrowserRouter, Navigate } from 'react-router-dom'
+import { createBrowserRouter } from 'react-router-dom'
 import AppLayout from '@/components/layout/AppLayout'
+import LandingPage from '@/pages/LandingPage'
 import CitizenHome from '@/pages/citizen/CitizenHome'
 import VolunteerHome from '@/pages/volunteer/VolunteerHome'
+import ProtectHome from '@/pages/protect/ProtectHome'
 import AdminHome from '@/pages/admin/AdminHome'
 import NotFound from '@/pages/NotFound'
 
-// Demo roles are route prefixes. There is no authentication yet; the role
-// switcher in the layout simply navigates between these sections.
+// `/` renders the cinematic scroll-driven 3D storytelling landing page.
+// Workspace routes (`/citizen`, `/volunteer`, `/protect`, `/admin`) share AppLayout.
 export const router = createBrowserRouter([
   {
     path: '/',
+    element: <LandingPage />,
+  },
+  {
     element: <AppLayout />,
     children: [
-      { index: true, element: <Navigate to="/citizen" replace /> },
       { path: 'citizen', element: <CitizenHome /> },
       { path: 'volunteer', element: <VolunteerHome /> },
+      { path: 'protect', element: <ProtectHome /> },
       { path: 'admin', element: <AdminHome /> },
       { path: '*', element: <NotFound /> },
     ],

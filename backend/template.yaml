@@ -1,0 +1,673 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  WarmPaws Phase 2.1 serverless backend foundation.
+  Defines Cognito identity, HTTP API Gateway, health-check Lambda,
+  DynamoDB metadata tables, and a private S3 photo bucket.
+  NOT deployed automatically; review and configure parameters before use.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: development
+    AllowedValues:
+      - development
+      - staging
+      - production
+    Description: Deployment environment controlling deletion protection and versioning.
+
+  ResourcePrefix:
+    Type: String
+    Default: warmpaws
+    AllowedPattern: '^[a-z][a-z0-9-]{1,14}$'
+    ConstraintDescription: Lowercase letters, digits, and hyphens only (2-15 chars, starting with a letter).
+    Description: Prefix applied to named AWS resources.
+
+  AllowedOrigin:
+    Type: String
+    Default: 'http://localhost:5173'
+    AllowedPattern: '^(https://[A-Za-z0-9.-]+(:[0-9]{1,5})?|http://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?)$'
+    ConstraintDescription: Provide an exact https:// origin (or http://localhost / http://127.0.0.1 for local development) with no wildcard (*), trailing slash, or URL path.
+    Description: Exact frontend origin permitted by API Gateway and S3 CORS rules.
+
+  LogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues:
+      - 7
+      - 14
+      - 30
+      - 60
+      - 90
+      - 180
+      - 365
+    Description: CloudWatch Logs retention window in days (defaults to 7 days for development).
+
+Conditions:
+  IsProduction: !Equals [!Ref EnvironmentName, production]
+
+Rules:
+  DisallowLocalhostDefaultOutsideDevelopment:
+    RuleCondition: !Not [!Equals [!Ref EnvironmentName, development]]
+    Assertions:
+      - Assert: !Not
+          - !Or
+            - !Equals [!Ref AllowedOrigin, 'http://localhost:5173']
+            - !Equals [!Ref AllowedOrigin, 'http://127.0.0.1:5173']
+        AssertDescription: Staging and production deployments must set AllowedOrigin to an explicit HTTPS domain, not localhost.
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    MemorySize: 128
+    Timeout: 10
+    Tags:
+      Application: WarmPaws
+      Environment: !Ref EnvironmentName
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # A. Amazon Cognito — Shelter Personnel Identity & Verification Groups
+  # ---------------------------------------------------------------------------
+  # Security note:
+  # Public self-registration is disabled (`AllowAdminCreateUserOnly: true`).
+  # Shelter accounts must be provisioned through an approval-controlled process
+  # and placed into `verified_shelters`. Future protected Lambdas MUST also
+  # verify Cognito group membership and SheltersTable.verificationStatus
+  # before returning or mutating any shelter data.
+  ShelterUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-users'
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      DeletionProtection: !If [IsProduction, ACTIVE, INACTIVE]
+      MfaConfiguration: OPTIONAL
+      EnabledMfas:
+        - SOFTWARE_TOKEN_MFA
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          TemporaryPasswordValidityDays: 7
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate:
+          - email
+      Schema:
+        - Name: requestedOrg
+          AttributeDataType: String
+          Mutable: true
+          Required: false
+          StringAttributeConstraints:
+            MinLength: '2'
+            MaxLength: '120'
+      UserPoolTags:
+        Application: WarmPaws
+        Environment: !Ref EnvironmentName
+
+  # SPA-compatible public client (no client secret, SRP-only auth flow).
+  ShelterUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub '${ResourcePrefix}-${EnvironmentName}-web-client'
+      UserPoolId: !Ref ShelterUserPool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 14
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+
+  # Only members placed in `verified_shelters` by an approver workflow may
+  # access shelter operational APIs in future phases.
+  VerifiedSheltersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: verified_shelters
+      Description: Verified shelter and rescue organisation staff.
+      UserPoolId: !Ref ShelterUserPool
+      Precedence: 10
+
+  PlatformApproversGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: platform_approvers
+      Description: Authorised reviewers who approve or suspend shelter organisations.
+      UserPoolId: !Ref ShelterUserPool
+      Precedence: 1
+
+  # ---------------------------------------------------------------------------
+  # B. Amazon API Gateway — HTTP API with Cognito JWT Authorizer
+  # ---------------------------------------------------------------------------
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/apigateway/${ResourcePrefix}-${EnvironmentName}-http-api'
+      RetentionInDays: !Ref LogRetentionDays
+
+  WarmPawsApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub '${ResourcePrefix}-${EnvironmentName}-api'
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","routeKey":"$context.routeKey","status":"$context.status","responseLength":"$context.responseLength","latencyMs":"$context.integrationLatency","time":"$context.requestTime"}'
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Tracking-Token
+        MaxAge: 600
+      Auth:
+        DefaultAuthorizer: CognitoJwtAuthorizer
+        Authorizers:
+          CognitoJwtAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${ShelterUserPool}'
+              audience:
+                - !Ref ShelterUserPoolClient
+      Tags:
+        Application: WarmPaws
+        Environment: !Ref EnvironmentName
+
+  # Planned route structure for future phases (NOT implemented in Phase 2.1):
+  #
+  # Public routes (Auth: NONE — validate inputs & rate-limit strictly):
+  #   GET    /health                          (implemented below)
+  #   POST   /reports                         (implemented below; server computes urgency + trackingTokenHash)
+  #   POST   /uploads/presign                 (short-lived S3 PUT to uploads/pending/)
+  #   GET    /track/{caseId}                  (requires X-Tracking-Token; returns PublicReportView)
+  #   GET    /explore                         (returns public sightings, hazards & stations)
+  #   POST   /sightings                       (community sighting submission)
+  #   POST   /hazards                         (community hazard submission)
+  #   GET    /stations                        (feeding/water/shelter station directory)
+  #
+  # Protected shelter routes (Auth: CognitoJwtAuthorizer + verified_shelters group
+  #   + SheltersTable verificationStatus === 'verified' + shelterId tenant scoping):
+  #   POST   /shelter/onboarding              (registers pending shelter application)
+  #   GET    /shelter/cases                   (unassigned queue + own shelterId cases)
+  #   GET    /shelter/cases/{caseId}          (ShelterCaseDetailView; verifies tenant access)
+  #   GET    /shelter/cases/{caseId}/photo    (returns short-lived S3 GET presigned URL)
+  #   POST   /shelter/cases/{caseId}/accept   (atomic conditional update on assignedShelterId)
+  #   PATCH  /shelter/cases/{caseId}/status   (validates allowed status transitions)
+  #   POST   /shelter/cases/{caseId}/notes    (writes internalNotes; never public)
+  #   GET    /shelter/resources               (scoped to caller's shelterId)
+  #   PUT    /shelter/resources               (scoped to caller's shelterId)
+  #   GET    /shelter/insights                (regional risk & unmet needs summary)
+  #
+  # Platform approver routes (Auth: CognitoJwtAuthorizer + platform_approvers group):
+  #   POST   /admin/shelters/{shelterId}/verify
+
+  # ---------------------------------------------------------------------------
+  # C. AWS Lambda — Initial Health-Check Function (Least-Privilege Role)
+  # ---------------------------------------------------------------------------
+  HealthCheckLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-health'
+      RetentionInDays: !Ref LogRetentionDays
+
+  HealthCheckExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-health-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: HealthCheckLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt HealthCheckLogGroup.Arn
+                  - !Sub '${HealthCheckLogGroup.Arn}:*'
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  HealthCheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-health'
+      Description: Public API liveness probe for WarmPaws HTTP API.
+      CodeUri: src/functions/health/
+      Handler: app.handler
+      Timeout: 5
+      Role: !GetAtt HealthCheckExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref HealthCheckLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          SERVICE_VERSION: '0.1.0'
+      Events:
+        HealthGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /health
+            Method: GET
+            Auth:
+              Authorizer: NONE
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+
+  # ---------------------------------------------------------------------------
+  # C2. AWS Lambda — Public Rescue Report Submission (Least-Privilege Role)
+  # ---------------------------------------------------------------------------
+  CreateReportLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-create-report'
+      RetentionInDays: !Ref LogRetentionDays
+
+  CreateReportExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-create-report-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CreateReportLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt CreateReportLogGroup.Arn
+                  - !Sub '${CreateReportLogGroup.Arn}:*'
+        - PolicyName: CreateReportDynamoDbWritePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                Resource:
+                  - !GetAtt ReportsTable.Arn
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  CreateReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-create-report'
+      Description: Public animal rescue report submission handler (POST /reports).
+      CodeUri: src/functions/create-report/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt CreateReportExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CreateReportLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          REPORTS_TABLE_NAME: !Ref ReportsTable
+      Events:
+        ReportsPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /reports
+            Method: POST
+            Auth:
+              Authorizer: NONE
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/*'
+
+  # ---------------------------------------------------------------------------
+  # D. Amazon DynamoDB — Application Metadata Tables
+  # ---------------------------------------------------------------------------
+  # Passwords, tokens, and AWS credentials are NEVER stored in DynamoDB.
+  # Before live production launch, consider adding `DeletionPolicy: Retain` and
+  # `UpdateReplacePolicy: Retain` on stateful tables.
+
+  # Stores rescue reports, server-derived urgency, hashed tracking tokens,
+  # private S3 image keys, and shelter-only notes/contact metadata.
+  ReportsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ResourcePrefix}-${EnvironmentName}-reports'
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: !If [IsProduction, true, false]
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProduction, true, false]
+      AttributeDefinitions:
+        - AttributeName: caseId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: urgencyKey
+          AttributeType: S
+        - AttributeName: assignedShelterId
+          AttributeType: S
+        - AttributeName: updatedAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: caseId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        # Rescue queue query ordered by urgency score + timestamp (`095#<iso>`).
+        - IndexName: StatusUrgencyIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: urgencyKey
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        # Organisation-isolated list of cases owned by a specific shelter.
+        - IndexName: ShelterUpdatedAtIndex
+          KeySchema:
+            - AttributeName: assignedShelterId
+              KeyType: HASH
+            - AttributeName: updatedAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Stores registered shelter organisations and their verification status.
+  SheltersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelters'
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: !If [IsProduction, true, false]
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProduction, true, false]
+      AttributeDefinitions:
+        - AttributeName: shelterId
+          AttributeType: S
+        - AttributeName: organisationCode
+          AttributeType: S
+        - AttributeName: verificationStatus
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: shelterId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: OrganisationCodeIndex
+          KeySchema:
+            - AttributeName: organisationCode
+              KeyType: HASH
+          Projection:
+            ProjectionType: KEYS_ONLY
+        - IndexName: VerificationStatusIndex
+          KeySchema:
+            - AttributeName: verificationStatus
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Partitioned strictly by `shelterId` for per-organisation resource isolation.
+  ShelterResourcesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-resources'
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: !If [IsProduction, true, false]
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProduction, true, false]
+      AttributeDefinitions:
+        - AttributeName: shelterId
+          AttributeType: S
+        - AttributeName: resourceId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: shelterId
+          KeyType: HASH
+        - AttributeName: resourceId
+          KeyType: RANGE
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Stores public community sightings, road hazards, and feeding/water stations.
+  CommunityItemsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ResourcePrefix}-${EnvironmentName}-community-items'
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: !If [IsProduction, true, false]
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProduction, true, false]
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: itemType
+          AttributeType: S
+        - AttributeName: itemKey
+          AttributeType: S
+        - AttributeName: neighbourhoodKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: itemType
+          KeyType: HASH
+        - AttributeName: itemKey
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: NeighbourhoodIndex
+          KeySchema:
+            - AttributeName: neighbourhoodKey
+              KeyType: HASH
+            - AttributeName: itemKey
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # ---------------------------------------------------------------------------
+  # E. Amazon S3 — Private Animal Photograph Storage
+  # ---------------------------------------------------------------------------
+  # All public access is blocked. Future uploads use short-lived presigned PUT
+  # URLs targeting `uploads/pending/`, followed by server-side validation and
+  # copy to `reports/`. Downloads use short-lived presigned GET URLs only.
+  AnimalPhotosBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ResourcePrefix}-${EnvironmentName}-photos-${AWS::AccountId}-${AWS::Region}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: !If [IsProduction, Enabled, Suspended]
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Ref AllowedOrigin
+            AllowedMethods:
+              - GET
+              - PUT
+              - HEAD
+            AllowedHeaders:
+              - Content-Type
+              - x-amz-server-side-encryption
+            ExposedHeaders:
+              - ETag
+            MaxAge: 300
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireAbandonedPendingUploads
+            Status: Enabled
+            Prefix: uploads/pending/
+            ExpirationInDays: 1
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+          - Id: ExpireNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AnimalPhotosBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AnimalPhotosBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt AnimalPhotosBucket.Arn
+              - !Sub '${AnimalPhotosBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+Outputs:
+  # All outputs below are non-secret configuration identifiers.
+  # Never expose IAM access keys or secrets in outputs or frontend env vars.
+  ApiEndpoint:
+    Description: Base URL for the WarmPaws HTTP API Gateway.
+    Value: !Sub 'https://${WarmPawsApi}.execute-api.${AWS::Region}.amazonaws.com'
+
+  HealthEndpoint:
+    Description: Public health-check endpoint URL.
+    Value: !Sub 'https://${WarmPawsApi}.execute-api.${AWS::Region}.amazonaws.com/health'
+
+  CognitoUserPoolId:
+    Description: Cognito User Pool ID for shelter authentication.
+    Value: !Ref ShelterUserPool
+
+  CognitoUserPoolClientId:
+    Description: Public SPA User Pool Client ID (no secret).
+    Value: !Ref ShelterUserPoolClient
+
+  AnimalPhotosBucketName:
+    Description: Private S3 bucket for animal photographs (presigned URLs only).
+    Value: !Ref AnimalPhotosBucket
+
+  ReportsTableName:
+    Description: DynamoDB table name for rescue reports.
+    Value: !Ref ReportsTable
+
+  SheltersTableName:
+    Description: DynamoDB table name for shelter organisations.
+    Value: !Ref SheltersTable
+
+  ShelterResourcesTableName:
+    Description: DynamoDB table name for per-shelter resource inventory.
+    Value: !Ref ShelterResourcesTable
+
+  CommunityItemsTableName:
+    Description: DynamoDB table name for community sightings, hazards, and stations.
+    Value: !Ref CommunityItemsTable

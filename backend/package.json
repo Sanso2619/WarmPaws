@@ -1,0 +1,24 @@
+{
+  "name": "warmpaws-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WarmPaws AWS SAM serverless backend foundation (Phase 2.1)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "sam:validate": "sam validate --template template.yaml --lint",
+    "sam:build": "sam build --template template.yaml",
+    "sam:local:health": "sam local invoke HealthCheckFunction --event events/sample-event.json"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1194.0",
+    "@aws-sdk/lib-dynamodb": "^3.1194.0",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

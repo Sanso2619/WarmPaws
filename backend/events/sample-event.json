@@ -1,0 +1,30 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /health",
+  "rawPath": "/health",
+  "rawQueryString": "",
+  "headers": {
+    "accept": "application/json",
+    "host": "example.execute-api.ap-south-1.amazonaws.com",
+    "user-agent": "local-sam-test/1.0"
+  },
+  "requestContext": {
+    "accountId": "000000000000",
+    "apiId": "local-api",
+    "domainName": "example.execute-api.ap-south-1.amazonaws.com",
+    "domainPrefix": "example",
+    "http": {
+      "method": "GET",
+      "path": "/health",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "127.0.0.1",
+      "userAgent": "local-sam-test/1.0"
+    },
+    "requestId": "sample-request-id-001",
+    "routeKey": "GET /health",
+    "stage": "$default",
+    "time": "19/Dec/2026:01:00:00 +0000",
+    "timeEpoch": 1797642000000
+  },
+  "isBase64Encoded": false
+}

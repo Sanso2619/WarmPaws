@@ -6,6 +6,10 @@ import {
 import { calculateUrgency, formatUrgencyKey } from '../../shared/reports/urgency.ts'
 import { parseAndValidateCreateReport } from '../../shared/reports/validation.ts'
 import {
+  createS3PendingPhotosVerifier,
+  type PendingPhotosVerifier,
+} from '../../shared/storage/photosRepository.ts'
+import {
   createDynamoDbReportsRepository,
   isConditionalCheckFailedError,
   type ReportsRepository,
@@ -22,6 +26,7 @@ const MAX_CASE_ID_ATTEMPTS = 3
 
 export interface CreateReportDeps {
   repository: ReportsRepository
+  photosVerifier?: PendingPhotosVerifier
   now?: () => Date
   generateCaseId?: () => string
   generateTrackingToken?: () => string
@@ -109,6 +114,58 @@ export function createReportHandler(deps: CreateReportDeps) {
     }
 
     const input = parsed.value
+
+    // Verify any referenced photo upload exists in private S3 and matches allowed type/size.
+    if (input.imageKey) {
+      if (!deps.photosVerifier) {
+        logger.error('report_photo_verifier_unavailable', {
+          requestId,
+        })
+        return jsonResponse(
+          500,
+          {
+            error: 'internal_error',
+            message: 'Unable to verify the attached photo right now. Please try again.',
+            requestId,
+          },
+          env,
+        )
+      }
+
+      try {
+        const verification = await deps.photosVerifier.verifyPendingPhoto(input.imageKey)
+        if (!verification.ok) {
+          logger.info('report_photo_verification_failed', {
+            requestId,
+            reason: verification.reason,
+          })
+          return jsonResponse(
+            400,
+            {
+              error: 'invalid_image_reference',
+              message: 'The referenced photo upload could not be verified.',
+              requestId,
+            },
+            env,
+          )
+        }
+      } catch (error) {
+        logger.error('report_photo_verification_error', {
+          requestId,
+          errorName: error instanceof Error ? error.name : 'unknown_error',
+        })
+        return jsonResponse(
+          500,
+          {
+            error: 'internal_error',
+            message: 'Unable to verify the attached photo right now. Please try again.',
+            requestId,
+          },
+          env,
+        )
+      }
+    }
+
     const createdAt = nowFn().toISOString()
 
     // Always compute urgency and initialize workflow fields server-side.
@@ -250,8 +307,12 @@ export async function handler(event: HttpApiEvent): Promise<HttpApiResponse> {
   }
 
   if (!defaultHandler) {
+    const photosBucketName = process.env.PHOTOS_BUCKET_NAME?.trim()
     defaultHandler = createReportHandler({
       repository: createDynamoDbReportsRepository(tableName),
+      photosVerifier: photosBucketName
+        ? createS3PendingPhotosVerifier(photosBucketName)
+        : undefined,
     })
   }
 

@@ -1,0 +1,32 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /uploads/presign",
+  "rawPath": "/uploads/presign",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json",
+    "accept": "application/json",
+    "host": "example.execute-api.ap-south-1.amazonaws.com",
+    "user-agent": "local-sam-test/1.0"
+  },
+  "body": "{\"contentType\":\"image/jpeg\",\"fileSizeBytes\":245760}",
+  "requestContext": {
+    "accountId": "000000000000",
+    "apiId": "local-api",
+    "domainName": "example.execute-api.ap-south-1.amazonaws.com",
+    "domainPrefix": "example",
+    "http": {
+      "method": "POST",
+      "path": "/uploads/presign",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "127.0.0.1",
+      "userAgent": "local-sam-test/1.0"
+    },
+    "requestId": "sample-presign-request-001",
+    "routeKey": "POST /uploads/presign",
+    "stage": "$default",
+    "time": "19/Dec/2026:02:00:00 +0000",
+    "timeEpoch": 1797645600000
+  },
+  "isBase64Encoded": false
+}

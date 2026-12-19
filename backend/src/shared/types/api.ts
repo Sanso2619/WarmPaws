@@ -123,3 +123,23 @@ export interface TrackReportResponse {
   assignedShelterName?: string
   outcomeSummary?: string
 }
+
+export interface PresignUploadRequest {
+  contentType: 'image/jpeg' | 'image/png' | 'image/webp'
+  fileSizeBytes: number
+}
+
+/**
+ * Short-lived presigned S3 upload instructions returned by `POST /uploads/presign`.
+ * Never includes permanent public URLs, bucket names, or AWS credentials.
+ */
+export interface PresignUploadResponse {
+  uploadUrl: string
+  imageKey: string
+  method: 'PUT'
+  headers: {
+    'Content-Type': 'image/jpeg' | 'image/png' | 'image/webp'
+  }
+  expiresIn: number
+  maxBytes: number
+}

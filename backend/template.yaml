@@ -173,6 +173,10 @@ Resources:
       DefaultRouteSettings:
         ThrottlingBurstLimit: 50
         ThrottlingRateLimit: 25
+      RouteSettings:
+        'POST /uploads/presign':
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
       AccessLogSettings:
         DestinationArn: !GetAtt ApiAccessLogGroup.Arn
         Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","routeKey":"$context.routeKey","status":"$context.status","responseLength":"$context.responseLength","latencyMs":"$context.integrationLatency","time":"$context.requestTime"}'
@@ -210,7 +214,7 @@ Resources:
   #   GET    /health                          (implemented below)
   #   POST   /reports                         (implemented below; server computes urgency + trackingTokenHash)
   #   GET    /track/{caseId}                  (implemented below; requires X-Tracking-Token header)
-  #   POST   /uploads/presign                 (short-lived S3 PUT to uploads/pending/)
+  #   POST   /uploads/presign                 (implemented below; public short-lived S3 PUT to uploads/pending/)
   #   GET    /explore                         (returns public sightings, hazards & stations)
   #   POST   /sightings                       (community sighting submission)
   #   POST   /hazards                         (community hazard submission)
@@ -345,6 +349,16 @@ Resources:
                   - dynamodb:PutItem
                 Resource:
                   - !GetAtt ReportsTable.Arn
+        # Allows HeadObject verification ONLY on pending uploads before saving a report.
+        - PolicyName: CreateReportPhotoVerifyPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource:
+                  - !Sub '${AnimalPhotosBucket.Arn}/uploads/pending/*'
       Tags:
         - Key: Application
           Value: WarmPaws
@@ -367,6 +381,7 @@ Resources:
           ENVIRONMENT_NAME: !Ref EnvironmentName
           ALLOWED_ORIGIN: !Ref AllowedOrigin
           REPORTS_TABLE_NAME: !Ref ReportsTable
+          PHOTOS_BUCKET_NAME: !Ref AnimalPhotosBucket
       Events:
         ReportsPost:
           Type: HttpApi
@@ -385,7 +400,9 @@ Resources:
         EntryPoints:
           - app.ts
         External:
-          - '@aws-sdk/*'
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-s3'
 
   # ---------------------------------------------------------------------------
   # C3. AWS Lambda — Secure Public Report Tracking (Least-Privilege Role)
@@ -469,6 +486,89 @@ Resources:
           - app.ts
         External:
           - '@aws-sdk/*'
+
+  # ---------------------------------------------------------------------------
+  # C4. AWS Lambda — Public Presigned Photo Upload URL (Least Privilege)
+  # ---------------------------------------------------------------------------
+  PresignUploadLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-presign-upload'
+      RetentionInDays: !Ref LogRetentionDays
+
+  PresignUploadExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-presign-upload-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PresignUploadLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt PresignUploadLogGroup.Arn
+                  - !Sub '${PresignUploadLogGroup.Arn}:*'
+        - PolicyName: PresignUploadS3PutPendingPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource:
+                  - !Sub '${AnimalPhotosBucket.Arn}/uploads/pending/*'
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  PresignUploadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-presign-upload'
+      Description: Public presigned S3 upload URL generator (POST /uploads/presign).
+      CodeUri: src/functions/presign-upload/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt PresignUploadExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref PresignUploadLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          PHOTOS_BUCKET_NAME: !Ref AnimalPhotosBucket
+      Events:
+        PresignUploadPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /uploads/presign
+            Method: POST
+            Auth:
+              Authorizer: NONE
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-s3'
 
   # ---------------------------------------------------------------------------
   # D. Amazon DynamoDB — Application Metadata Tables

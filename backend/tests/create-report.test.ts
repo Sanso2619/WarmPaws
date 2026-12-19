@@ -54,8 +54,14 @@ const VALID_PAYLOAD = {
   notes: 'Kitten near the delivery gate. Call me at +91-90000-00000.',
   ambientTempC: 4,
   windKph: 18,
-  imageKey: 'uploads/pending/photo-123.jpg',
+  imageKey: 'uploads/pending/0123456789abcdef0123456789abcdef.jpg',
   reporterContact: '+91-90000-00000',
+}
+
+const ALLOW_PHOTO_VERIFIER = {
+  async verifyPendingPhoto() {
+    return { ok: true as const }
+  },
 }
 
 test('successful submission stores hashed secret, derives urgency, and returns safe confirmation', async () => {
@@ -69,6 +75,7 @@ test('successful submission stores hashed secret, derives urgency, and returns s
         stored.push(record)
       },
     },
+    photosVerifier: ALLOW_PHOTO_VERIFIER,
     now: () => new Date('2026-12-19T01:30:00.000Z'),
     env: { ALLOWED_ORIGIN: 'http://localhost:5173' },
     logger: {
@@ -147,6 +154,7 @@ test('ignores client-supplied status, urgency, shelter assignment, verification,
         stored.push(record)
       },
     },
+    photosVerifier: ALLOW_PHOTO_VERIFIER,
     now: () => new Date('2026-12-19T01:30:00.000Z'),
     env: {},
     logger: { info: () => {}, error: () => {} },
@@ -301,6 +309,7 @@ test('supports base64-encoded JSON bodies from API Gateway', async () => {
         stored.push(record)
       },
     },
+    photosVerifier: ALLOW_PHOTO_VERIFIER,
     env: {},
     logger: { info: () => {}, error: () => {} },
   })
@@ -328,6 +337,7 @@ test('retries on caseId collision and returns 503 when exhausted', async () => {
         }
       },
     },
+    photosVerifier: ALLOW_PHOTO_VERIFIER,
     generateCaseId: () => ids[attemptedIds.length],
     env: {},
     logger: { info: () => {}, error: () => {} },
@@ -345,6 +355,7 @@ test('retries on caseId collision and returns 503 when exhausted', async () => {
         throw err
       },
     },
+    photosVerifier: ALLOW_PHOTO_VERIFIER,
     env: {},
     logger: { info: () => {}, error: () => {} },
   })
@@ -362,6 +373,7 @@ test('returns 500 without leaking error details on unexpected database failure',
         throw new Error('DynamoDB sensitive internal detail 12345')
       },
     },
+    photosVerifier: ALLOW_PHOTO_VERIFIER,
     env: { ALLOWED_ORIGIN: '*' },
     logger: {
       info: () => {},
@@ -423,4 +435,49 @@ test('tracking and urgency helpers behave deterministically and unpredictably', 
   assert.equal(low.level, 'low')
   assert.equal(formatUrgencyKey(low.score, '2026-12-19T00:00:00.000Z'), '000#2026-12-19T00:00:00.000Z')
   assert.equal(formatUrgencyKey(120, '2026-12-19T00:00:00.000Z'), '100#2026-12-19T00:00:00.000Z')
+})
+
+test('rejects unverified, arbitrary, or missing pending photo uploads on report submission', async () => {
+  let dbCalls = 0
+  const appMissing = createReportHandler({
+    repository: {
+      async putNewReport() {
+        dbCalls += 1
+      },
+    },
+    photosVerifier: {
+      async verifyPendingPhoto() {
+        return { ok: false, reason: 'not_found' }
+      },
+    },
+    env: {},
+    logger: { info: () => {}, error: () => {} },
+  })
+
+  const missingResp = await appMissing(makeEvent({ body: JSON.stringify(VALID_PAYLOAD) }))
+  assert.equal(missingResp.statusCode, 400)
+  assert.equal(JSON.parse(missingResp.body).error, 'invalid_image_reference')
+
+  // Non-server-generated key format rejected before touching verifier or DB.
+  const arbitraryResp = await appMissing(
+    makeEvent({
+      body: JSON.stringify({ ...VALID_PAYLOAD, imageKey: 'uploads/pending/photo-123.jpg' }),
+    }),
+  )
+  assert.equal(arbitraryResp.statusCode, 400)
+  assert.equal(JSON.parse(arbitraryResp.body).error, 'validation_failed')
+
+  // Missing verifier fails closed instead of saving unverified imageKey.
+  const appNoVerifier = createReportHandler({
+    repository: {
+      async putNewReport() {
+        dbCalls += 1
+      },
+    },
+    env: {},
+    logger: { info: () => {}, error: () => {} },
+  })
+  const noVerifierResp = await appNoVerifier(makeEvent({ body: JSON.stringify(VALID_PAYLOAD) }))
+  assert.equal(noVerifierResp.statusCode, 500)
+  assert.equal(dbCalls, 0)
 })

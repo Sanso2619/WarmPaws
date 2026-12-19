@@ -1,3 +1,4 @@
+import { isValidPendingImageKey } from '../photos/policy.ts'
 import type {
   AnimalCondition,
   Coordinates,
@@ -35,8 +36,7 @@ const VALID_CONDITIONS = new Set<AnimalCondition>([
   'other',
 ])
 
-// Only pending upload keys scoped to `uploads/pending/` are permitted.
-const PENDING_IMAGE_KEY_PATTERN = /^uploads\/pending\/[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/
+// Only server-generated pending upload keys under `uploads/pending/` are permitted.
 
 export type ParseReportResult =
   | { ok: true; value: CreateReportRequest }
@@ -305,10 +305,10 @@ export function parseAndValidateCreateReport(
       issues.push({ field: 'imageKey', message: 'imageKey must be a string.' })
     } else {
       const candidate = parsed.imageKey.trim()
-      if (candidate.includes('..') || !PENDING_IMAGE_KEY_PATTERN.test(candidate)) {
+      if (candidate.includes('..') || !isValidPendingImageKey(candidate)) {
         issues.push({
           field: 'imageKey',
-          message: 'imageKey must reference a pending upload under uploads/pending/.',
+          message: 'imageKey must reference a valid server-issued pending photo upload.',
         })
       } else {
         imageKey = candidate

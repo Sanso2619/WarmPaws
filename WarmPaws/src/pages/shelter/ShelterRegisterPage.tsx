@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from 'react'
-import { Link, Navigate, useLocation } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { env } from '@/config/env'
 import { validateShelterPassword } from '@/services/cognitoAuth'
-import { formatShelterApiError, type ShelterProfileResponse } from '@/services/shelterApi'
 import { useShelterAuth } from '@/services/shelterAuth'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
@@ -43,17 +42,16 @@ export default function ShelterRegisterPage() {
     status,
     isAuthenticated,
     isCognitoConfigured,
-    shelterApi,
     signUpShelter,
     confirmShelterEmail,
     resendShelterConfirmationCode,
     signIn,
-    refreshPendingProfile,
   } = useShelterAuth()
   const location = useLocation()
+  const navigate = useNavigate()
 
   const initialConfirmEmail = readInitialConfirmEmail(location.state)
-  const [step, setStep] = useState<'register' | 'confirm' | 'pending_created'>(() =>
+  const [step, setStep] = useState<'register' | 'confirm' | 'account_active'>(() =>
     initialConfirmEmail ? 'confirm' : 'register',
   )
 
@@ -69,7 +67,6 @@ export default function ShelterRegisterPage() {
   const [resending, setResending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [createdProfile, setCreatedProfile] = useState<ShelterProfileResponse | null>(null)
 
   if (status === 'loading') {
     return (
@@ -130,7 +127,7 @@ export default function ShelterRegisterPage() {
 
     setEmail(outcome.email)
     setConfirmPassword('')
-    setNotice(`We sent a 6-digit confirmation code to ${outcome.email}.`)
+    setNotice(`We sent a 6-digit verification code to ${outcome.email}.`)
     setStep('confirm')
   }
 
@@ -157,45 +154,31 @@ export default function ShelterRegisterPage() {
       return
     }
 
-    // Attempt immediate sign-in using in-memory password to persist the pending DynamoDB profile.
-    // Wipe password from React state right afterward.
+    // Immediately sign in using in-memory password to activate the shelter profile
+    // and unlock the shelter portal & rescue queue right away. Wipe password after.
     const inMemoryPassword = password
     setPassword('')
-    let profile: ShelterProfileResponse | null = null
-    let profileNote: string | null = null
 
     if (inMemoryPassword) {
-      const signInOutcome = await signIn(trimmedEmail, inMemoryPassword)
-      if (signInOutcome.status === 'unverified') {
-        if (signInOutcome.profile) {
-          profile = signInOutcome.profile
-        } else if (
-          shelterApi.isConfigured &&
-          shelterName.trim().length >= 2 &&
-          PHONE_PATTERN.test(contactPhone.trim())
-        ) {
-          const createRes = await shelterApi.registerProfile({
-            shelterName: shelterName.trim(),
-            contactEmail: trimmedEmail,
-            contactPhone: contactPhone.trim(),
-          })
-          if (createRes.ok) {
-            profile = createRes.data
-            await refreshPendingProfile()
-          } else {
-            profileNote = `Your email is confirmed, but saving your shelter profile did not finish yet: ${formatShelterApiError(createRes)} Sign in to complete it.`
-          }
-        }
+      const signInOutcome = await signIn(trimmedEmail, inMemoryPassword, {
+        shelterName: shelterName.trim() || undefined,
+        contactPhone: contactPhone.trim() || undefined,
+      })
+      setSubmitting(false)
+      if (signInOutcome.status === 'signed_in') {
+        navigate('/shelter', { replace: true })
+        return
       }
-    } else {
-      profileNote =
-        'Your email is confirmed. Sign in with your email and password to complete your pending shelter profile.'
+      setNotice(
+        `Email verified. ${signInOutcome.status === 'error' ? signInOutcome.message : 'Sign in below to open the shelter portal.'}`,
+      )
+      setStep('account_active')
+      return
     }
 
     setSubmitting(false)
-    setCreatedProfile(profile)
-    setNotice(profileNote)
-    setStep('pending_created')
+    setNotice('Email verified. Sign in with your email and password to activate and access your shelter portal.')
+    setStep('account_active')
   }
 
   const handleResend = async () => {
@@ -213,7 +196,7 @@ export default function ShelterRegisterPage() {
       setError(result.message)
       return
     }
-    setNotice(`A fresh confirmation code was sent to ${trimmedEmail}.`)
+    setNotice(`A fresh verification code was sent to ${trimmedEmail}.`)
   }
 
   return (
@@ -230,20 +213,19 @@ export default function ShelterRegisterPage() {
 
         <div className="my-10 space-y-5 lg:my-0">
           <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-rescue-200">
-            Organisation Onboarding
+            Shelter Onboarding
           </p>
           <h2 className="font-editorial m-0 text-3xl font-normal leading-[1.15] text-ivory-50 md:text-[2.15rem]">
             Register your shelter to help coordinate winter rescues.
           </h2>
           <p className="m-0 max-w-sm text-sm leading-relaxed text-ivory-100/78">
-            After confirming your email, your shelter profile is created with pending status.
-            WarmPaws verifies every organisation before rescue cases, photographs, and supplies
-            become accessible.
+            Verify your work email with the one-time code to activate your shelter account and
+            start managing rescue cases and supplies right away.
           </p>
         </div>
 
         <p className="m-0 text-xs text-ivory-100/60">
-          Email confirmation does not grant automatic shelter verification.
+          Instant activation once your email is verified.
         </p>
       </aside>
 
@@ -270,8 +252,8 @@ export default function ShelterRegisterPage() {
                 Create a shelter account
               </h1>
               <p className="mb-0 mt-2.5 text-sm leading-relaxed text-charcoal-600">
-                Register your rescue organisation. You will confirm your work email next, and your
-                account will start in pending verification status.
+                Register your shelter account and verify your email to access the rescue queue and
+                manage your supplies.
               </p>
 
               {!isCognitoConfigured && (
@@ -458,12 +440,11 @@ export default function ShelterRegisterPage() {
           {step === 'confirm' && (
             <>
               <h1 className="font-editorial m-0 mt-2 text-[clamp(2rem,3.8vw,2.85rem)] font-normal leading-[1.08] text-charcoal-900">
-                Confirm your email
+                Verify your email
               </h1>
               <p className="mb-0 mt-2.5 text-sm leading-relaxed text-charcoal-600">
-                Enter the 6-digit verification code sent to your work email. Confirming your email
-                activates your login; WarmPaws still reviews every organisation before enabling
-                rescue access.
+                Enter the 6-digit code sent to your work email. Once confirmed, your shelter
+                account becomes active immediately.
               </p>
 
               {notice && (
@@ -502,7 +483,7 @@ export default function ShelterRegisterPage() {
                     htmlFor="confirm-code"
                     className="block text-sm font-medium text-charcoal-800"
                   >
-                    6-digit confirmation code
+                    6-digit verification code
                   </label>
                   <input
                     id="confirm-code"
@@ -534,7 +515,7 @@ export default function ShelterRegisterPage() {
                   disabled={submitting || !isCognitoConfigured}
                   className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 transition-colors hover:bg-forest-900 disabled:opacity-60"
                 >
-                  {submitting ? 'Confirming email…' : 'Confirm email'}
+                  {submitting ? 'Verifying & activating…' : 'Verify email & activate account'}
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
               </form>
@@ -559,62 +540,29 @@ export default function ShelterRegisterPage() {
             </>
           )}
 
-          {step === 'pending_created' && (
+          {step === 'account_active' && (
             <div className="mt-2 space-y-5">
               <div className="flex items-center gap-2.5 text-forest-800">
                 <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
                 <span className="text-xs font-semibold uppercase tracking-[0.12em]">
-                  Email confirmed
+                  Email verified
                 </span>
               </div>
 
               <h1 className="font-editorial m-0 text-[clamp(2rem,3.6vw,2.75rem)] font-normal leading-[1.1] text-charcoal-900">
-                Pending shelter verification
+                Account active
               </h1>
 
               <p className="m-0 text-sm leading-relaxed text-charcoal-700">
-                Your work email is confirmed and your shelter account is registered with{' '}
-                <strong>pending</strong> status. Rescue queue, case photos, and resource controls
-                will unlock only after WarmPaws verifies your organisation.
+                {notice ??
+                  'Your email is verified. Sign in to access the shelter portal and rescue queue.'}
               </p>
-
-              {createdProfile && (
-                <dl className="m-0 space-y-2.5 rounded-xl border hairline-rule bg-ivory-50 p-5 text-sm">
-                  <div className="flex justify-between gap-3">
-                    <dt className="text-charcoal-500">Organisation</dt>
-                    <dd className="m-0 text-right font-medium text-charcoal-900">
-                      {createdProfile.shelterName}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="text-charcoal-500">Reference code</dt>
-                    <dd className="m-0 font-mono text-xs font-semibold text-charcoal-900">
-                      {createdProfile.organisationCode}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="text-charcoal-500">Status</dt>
-                    <dd className="m-0 rounded-full bg-ivory-200 px-2.5 py-0.5 text-xs font-semibold capitalize text-charcoal-800">
-                      {createdProfile.verificationStatus}
-                    </dd>
-                  </div>
-                </dl>
-              )}
-
-              {notice && (
-                <p
-                  role="status"
-                  className="m-0 rounded-xl border border-ice-200 bg-ice-50 px-4 py-3 text-xs leading-relaxed text-ice-900"
-                >
-                  {notice}
-                </p>
-              )}
 
               <Link
                 to="/shelter/login"
                 className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 no-underline transition-colors hover:bg-forest-900"
               >
-                Go to Shelter Sign In
+                Sign in to Shelter Portal
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Link>
             </div>

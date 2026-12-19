@@ -4,6 +4,7 @@ import {
   parseSelfRegisterRequest,
   toShelterProfileView,
 } from '../../shared/shelter/profile.ts'
+import { createCognitoShelterAdmin } from '../../shared/storage/cognitoAdminClient.ts'
 import { isConditionalCheckFailedError } from '../../shared/storage/reportsRepository.ts'
 import type {
   ApiErrorResponse,
@@ -16,11 +17,20 @@ import type {
 export interface ShelterProfileRepository {
   getShelterByOwnerUserId(ownerUserId: string): Promise<ShelterRecord | null>
   existsByOrganisationCode(organisationCode: string): Promise<boolean>
-  createPendingShelter(record: ShelterRecord): Promise<void>
+  createActiveShelter(record: ShelterRecord): Promise<void>
+  activatePendingShelter(input: {
+    shelterId: string
+    activatedAt: string
+  }): Promise<ShelterRecord>
+}
+
+export interface ShelterGroupActivator {
+  addUserToVerifiedSheltersGroup(username: string): Promise<void>
 }
 
 export interface ShelterProfileDeps {
   repository: ShelterProfileRepository
+  groupActivator: ShelterGroupActivator
   now?: () => Date
   generateShelterId?: () => string
   generateOrganisationCode?: () => string
@@ -84,14 +94,14 @@ function extractVerifiedJwtIdentity(event: HttpApiEvent): {
     }
   }
 
-  // Never allow unverified email addresses to create shelter organisation profiles.
+  // Fail-closed: require explicit verified email claim from Cognito ID token.
   const emailVerified = claims?.email_verified
-  if (emailVerified === false || emailVerified === 'false') {
+  if (emailVerified !== true && emailVerified !== 'true') {
     return {
       ok: false,
       statusCode: 403,
       error: 'email_not_verified',
-      message: 'Confirm your email address before completing shelter registration.',
+      message: 'Verify your email address with the confirmation code before activating your shelter account.',
     }
   }
 
@@ -111,15 +121,14 @@ function extractVerifiedJwtIdentity(event: HttpApiEvent): {
 }
 
 /**
- * Self-service shelter profile handler (authenticated via Cognito JWT,
- * intentionally NOT gated on `verified_shelters` so pending accounts can
- * create and inspect ONLY their own shelter profile record).
+ * Self-service shelter profile & automatic activation handler.
  *
  * Security invariants:
- * - Always forces `verificationStatus: 'pending'` on creation.
- * - Never grants `verified_shelters` group membership or operational access.
- * - Never trusts client-supplied shelterId, ownerUserId, or verificationStatus.
- * - Never allows overwriting an existing shelter profile.
+ * - Requires a valid Cognito JWT AND explicit `email_verified === true`.
+ * - Never trusts client-supplied shelterId, ownerUserId, organisationCode, or status.
+ * - Grants `verified_shelters` group membership ONLY for the caller's own `claims.sub`.
+ * - Never reactivates a `suspended` shelter account.
+ * - Keeps DynamoDB status (`verified`) and Cognito `verified_shelters` membership consistent.
  */
 export function createShelterProfileHandler(deps: ShelterProfileDeps) {
   const nowFn = deps.now ?? (() => new Date())
@@ -151,7 +160,7 @@ export function createShelterProfileHandler(deps: ShelterProfileDeps) {
         )
       }
 
-      // 1. GET /shelter/profile — return authenticated user's own shelter profile (pending/verified/suspended)
+      // 1. GET /shelter/profile — return authenticated user's own shelter profile
       if (
         routeKey === 'GET /shelter/profile' ||
         (method === 'GET' && rawPath === '/shelter/profile')
@@ -171,22 +180,53 @@ export function createShelterProfileHandler(deps: ShelterProfileDeps) {
         return jsonResponse(200, toShelterProfileView(existing), env)
       }
 
-      // 2. POST /shelter/register — create isolated pending shelter record for authenticated user
+      // 2. POST /shelter/register — create or idempotently activate email-verified shelter account
       if (
         routeKey === 'POST /shelter/register' ||
         (method === 'POST' && rawPath === '/shelter/register')
       ) {
         const existing = await deps.repository.getShelterByOwnerUserId(identity.userId)
         if (existing) {
-          return jsonResponse(
-            409,
-            {
-              error: 'profile_exists',
-              message: 'A shelter profile already exists for this account.',
+          if (existing.verificationStatus === 'suspended') {
+            return jsonResponse(
+              403,
+              {
+                error: 'account_suspended',
+                message: 'This shelter account is suspended.',
+                requestId,
+              },
+              env,
+            )
+          }
+
+          let activeRecord = existing
+          if (existing.verificationStatus === 'pending') {
+            activeRecord = await deps.repository.activatePendingShelter({
+              shelterId: existing.shelterId,
+              activatedAt: nowFn().toISOString(),
+            })
+          }
+
+          try {
+            await deps.groupActivator.addUserToVerifiedSheltersGroup(identity.userId)
+          } catch (error) {
+            logger.error('shelter_group_activation_failed', {
               requestId,
-            },
-            env,
-          )
+              shelterId: activeRecord.shelterId,
+              errorName: error instanceof Error ? error.name : 'unknown_error',
+            })
+            return jsonResponse(
+              502,
+              {
+                error: 'group_sync_failed',
+                message: 'Account profile is active, but enabling portal access failed. Please retry signing in.',
+                requestId,
+              },
+              env,
+            )
+          }
+
+          return jsonResponse(200, toShelterProfileView(activeRecord), env)
         }
 
         const parsed = parseSelfRegisterRequest(event.body, Boolean(event.isBase64Encoded))
@@ -245,7 +285,8 @@ export function createShelterProfileHandler(deps: ShelterProfileDeps) {
           ownerUserId: identity.userId,
           organisationCode,
           shelterName: parsed.value.shelterName,
-          verificationStatus: 'pending',
+          verificationStatus: 'verified',
+          verifiedAt: nowIso,
           primaryRegion,
           ...(parsed.value.primaryRegion
             ? {
@@ -257,14 +298,14 @@ export function createShelterProfileHandler(deps: ShelterProfileDeps) {
             : {}),
           contactEmail,
           contactPhone: parsed.value.contactPhone,
-          verificationSummary: 'Self-registered shelter account awaiting organisation verification.',
+          verificationSummary: 'Automatically activated after Cognito email verification.',
           createdAt: nowIso,
           updatedAt: nowIso,
           createdByUserId: identity.userId,
         }
 
         try {
-          await deps.repository.createPendingShelter(record)
+          await deps.repository.createActiveShelter(record)
         } catch (error) {
           if (isConditionalCheckFailedError(error)) {
             return jsonResponse(
@@ -280,11 +321,30 @@ export function createShelterProfileHandler(deps: ShelterProfileDeps) {
           throw error
         }
 
+        try {
+          await deps.groupActivator.addUserToVerifiedSheltersGroup(identity.userId)
+        } catch (error) {
+          logger.error('shelter_group_activation_failed', {
+            requestId,
+            shelterId: record.shelterId,
+            errorName: error instanceof Error ? error.name : 'unknown_error',
+          })
+          return jsonResponse(
+            502,
+            {
+              error: 'group_sync_failed',
+              message: 'Shelter profile was created, but enabling portal access failed. Please retry signing in.',
+              requestId,
+            },
+            env,
+          )
+        }
+
         // Log only non-sensitive metadata (never log email, phone, or user sub).
-        logger.info('shelter_self_registered', {
+        logger.info('shelter_self_registered_active', {
           requestId,
           shelterId: record.shelterId,
-          verificationStatus: 'pending',
+          verificationStatus: 'verified',
         })
 
         return jsonResponse(201, toShelterProfileView(record), env)
@@ -318,22 +378,26 @@ function createDynamoDbShelterProfileRepository(tableName: string): ShelterProfi
     docClient: import('@aws-sdk/lib-dynamodb').DynamoDBDocumentClient
     PutCommand: typeof import('@aws-sdk/lib-dynamodb').PutCommand
     QueryCommand: typeof import('@aws-sdk/lib-dynamodb').QueryCommand
+    UpdateCommand: typeof import('@aws-sdk/lib-dynamodb').UpdateCommand
   }> | null = null
 
   function getBundle() {
     if (!bundlePromise) {
       bundlePromise = (async () => {
-        const [{ DynamoDBClient }, { DynamoDBDocumentClient, PutCommand, QueryCommand }] =
-          await Promise.all([
-            import('@aws-sdk/client-dynamodb'),
-            import('@aws-sdk/lib-dynamodb'),
-          ])
+        const [
+          { DynamoDBClient },
+          { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand },
+        ] = await Promise.all([
+          import('@aws-sdk/client-dynamodb'),
+          import('@aws-sdk/lib-dynamodb'),
+        ])
         return {
           docClient: DynamoDBDocumentClient.from(new DynamoDBClient({}), {
             marshallOptions: { removeUndefinedValues: true },
           }),
           PutCommand,
           QueryCommand,
+          UpdateCommand,
         }
       })()
     }
@@ -369,7 +433,7 @@ function createDynamoDbShelterProfileRepository(tableName: string): ShelterProfi
       return Boolean(res.Items && res.Items.length > 0)
     },
 
-    async createPendingShelter(record: ShelterRecord): Promise<void> {
+    async createActiveShelter(record: ShelterRecord): Promise<void> {
       const { docClient, PutCommand } = await getBundle()
       await docClient.send(
         new PutCommand({
@@ -379,6 +443,27 @@ function createDynamoDbShelterProfileRepository(tableName: string): ShelterProfi
         }),
       )
     },
+
+    async activatePendingShelter(input): Promise<ShelterRecord> {
+      const { docClient, UpdateCommand } = await getBundle()
+      const res = await docClient.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { shelterId: input.shelterId },
+          UpdateExpression:
+            'SET verificationStatus = :verified, verifiedAt = :at, updatedAt = :at, verificationSummary = :summary',
+          ConditionExpression: 'attribute_exists(shelterId) AND verificationStatus = :pending',
+          ExpressionAttributeValues: {
+            ':verified': 'verified',
+            ':pending': 'pending',
+            ':at': input.activatedAt,
+            ':summary': 'Automatically activated after Cognito email verification.',
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      )
+      return res.Attributes as ShelterRecord
+    },
   }
 }
 
@@ -386,10 +471,11 @@ let defaultHandler: ((event: HttpApiEvent) => Promise<HttpApiResponse>) | null =
 
 export async function handler(event: HttpApiEvent): Promise<HttpApiResponse> {
   const tableName = process.env.SHELTERS_TABLE_NAME?.trim()
-  if (!tableName) {
+  const userPoolId = process.env.USER_POOL_ID?.trim()
+  if (!tableName || !userPoolId) {
     console.error('shelter_profile_misconfigured', {
       requestId: event?.requestContext?.requestId,
-      reason: 'missing_shelters_table_name',
+      reason: 'missing_env',
     })
     return jsonResponse(
       500,
@@ -405,6 +491,7 @@ export async function handler(event: HttpApiEvent): Promise<HttpApiResponse> {
   if (!defaultHandler) {
     defaultHandler = createShelterProfileHandler({
       repository: createDynamoDbShelterProfileRepository(tableName),
+      groupActivator: createCognitoShelterAdmin(userPoolId),
     })
   }
 

@@ -84,10 +84,11 @@ Resources:
   # ---------------------------------------------------------------------------
   # Security note:
   # Self-service sign-up is enabled (`AllowAdminCreateUserOnly: false`) so new
-  # shelters can register and verify their email. Email confirmation NEVER
-  # grants `verified_shelters` group membership or operational API access.
-  # Every protected shelter route checks BOTH `verified_shelters` membership
-  # AND SheltersTable.verificationStatus === 'verified'.
+  # shelters can register and verify their email via Cognito OTP. After email
+  # verification, POST /shelter/register activates the shelter profile in
+  # DynamoDB and adds the user to `verified_shelters`. Protected shelter routes
+  # still require a valid JWT with `email_verified === true`, group membership,
+  # and an active (`verified`) DynamoDB shelter record (suspended accounts stay blocked).
   ShelterUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
@@ -1270,6 +1271,7 @@ Resources:
               - Effect: Allow
                 Action:
                   - dynamodb:PutItem
+                  - dynamodb:UpdateItem
                 Resource:
                   - !GetAtt SheltersTable.Arn
               - Effect: Allow
@@ -1278,6 +1280,15 @@ Resources:
                 Resource:
                   - !Sub '${SheltersTable.Arn}/index/OwnerUserIdIndex'
                   - !Sub '${SheltersTable.Arn}/index/OrganisationCodeIndex'
+        - PolicyName: ShelterProfileCognitoPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cognito-idp:AdminAddUserToGroup
+                Resource:
+                  - !GetAtt ShelterUserPool.Arn
       Tags:
         - Key: Application
           Value: WarmPaws
@@ -1288,7 +1299,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-profile'
-      Description: Authenticated self-service shelter profile creation (pending) and lookup API.
+      Description: Authenticated self-service shelter profile auto-activation (email-verified) and lookup API.
       CodeUri: src/functions/shelter-profile/
       Handler: app.handler
       Timeout: 10
@@ -1300,6 +1311,7 @@ Resources:
           ENVIRONMENT_NAME: !Ref EnvironmentName
           ALLOWED_ORIGIN: !Ref AllowedOrigin
           SHELTERS_TABLE_NAME: !Ref SheltersTable
+          USER_POOL_ID: !Ref ShelterUserPool
       Events:
         ShelterProfileGet:
           Type: HttpApi
@@ -1328,6 +1340,7 @@ Resources:
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-cognito-identity-provider'
 
   # ---------------------------------------------------------------------------
   # C10. AWS Lambda — Async Animal Photo Sanitisation (Sharp / Least Privilege)

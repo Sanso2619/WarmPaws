@@ -22,6 +22,7 @@ import {
 } from '@/services/cognitoAuth'
 import {
   createConfiguredShelterApi,
+  formatShelterApiError,
   type ShelterApi,
   type ShelterProfileResponse,
 } from '@/services/shelterApi'
@@ -29,19 +30,18 @@ import {
 // Amazon Cognito Shelter Portal authentication provider (amazon-cognito-identity-js v10).
 //
 // Security guarantees:
-// - Uses SRP authentication (ALLOW_USER_SRP_AUTH) and automatic refresh-token renewal
-//   managed strictly by the Cognito SDK (never manual localStorage/sessionStorage JWT writes).
-// - Self-service registration creates an email-unverified Cognito user and, after
-//   confirmation, a `verificationStatus = 'pending'` DynamoDB profile.
-// - Pending shelters NEVER receive `verified_shelters` group membership or access
-//   to protected shelter operational routes (/shelter, /cases, /resources, /insights).
+// - Uses SRP authentication (ALLOW_USER_SRP_AUTH) and SDK-managed token refresh.
+// - Self-service registration requires Cognito OTP email verification.
+// - Immediately after email confirmation, POST /shelter/register activates the
+//   shelter profile in DynamoDB (`verificationStatus = 'verified'`) and adds the
+//   user to `verified_shelters`. No manual admin approval is required.
+// - Suspended accounts and unverified emails remain strictly blocked by backend auth.
 
 export type ShelterAuthStatus =
   | 'loading'
   | 'not_configured'
   | 'unauthenticated'
   | 'authenticated'
-  | 'unverified'
   | 'session_expired'
 
 export interface ShelterSession {
@@ -57,12 +57,16 @@ export interface ShelterSignUpInput {
   password: string
 }
 
+export interface ActivateProfileInput {
+  shelterName?: string
+  contactPhone?: string
+}
+
 export type SignInOutcome =
   | { status: 'signed_in' }
   | { status: 'new_password_required' }
   | { status: 'mfa_required' }
   | { status: 'email_not_confirmed'; email: string; message: string }
-  | { status: 'unverified'; message: string; profile?: ShelterProfileResponse | null }
   | { status: 'error'; message: string }
 
 export type SignUpOutcome =
@@ -76,16 +80,18 @@ export type ConfirmOutcome =
 interface ShelterAuthValue {
   status: ShelterAuthStatus
   session: ShelterSession | null
-  pendingProfile: ShelterProfileResponse | null
   isAuthenticated: boolean
   isCognitoConfigured: boolean
   authMessage: string | null
   shelterApi: ShelterApi
-  signIn: (email: string, password: string) => Promise<SignInOutcome>
+  signIn: (
+    email: string,
+    password: string,
+    profileDetails?: ActivateProfileInput,
+  ) => Promise<SignInOutcome>
   signUpShelter: (input: ShelterSignUpInput) => Promise<SignUpOutcome>
   confirmShelterEmail: (email: string, code: string) => Promise<ConfirmOutcome>
   resendShelterConfirmationCode: (email: string) => Promise<ConfirmOutcome>
-  refreshPendingProfile: () => Promise<ShelterProfileResponse | null>
   completeNewPassword: (newPassword: string) => Promise<SignInOutcome>
   submitMfaCode: (code: string) => Promise<SignInOutcome>
   cancelChallenge: () => void
@@ -120,7 +126,6 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
     env.cognito.isConfigured ? 'loading' : 'not_configured',
   )
   const [session, setSession] = useState<ShelterSession | null>(null)
-  const [pendingProfile, setPendingProfile] = useState<ShelterProfileResponse | null>(null)
   const [authMessage, setAuthMessage] = useState<string | null>(null)
 
   const clearSessionState = useCallback(
@@ -129,7 +134,6 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
         void cognito.signOut().catch(() => {})
       }
       setSession(null)
-      setPendingProfile(null)
       setStatus(nextStatus)
       setAuthMessage(message)
     },
@@ -162,14 +166,12 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
 
   const handleForbidden = useCallback(
     (message: string) => {
-      setSession(null)
-      setStatus('unverified')
-      setAuthMessage(
-        message ||
-          'Your shelter organisation is pending verification or currently suspended.',
+      clearSessionState(
+        'unauthenticated',
+        message || 'This shelter account is not active or has been suspended.',
       )
     },
-    [],
+    [clearSessionState],
   )
 
   const shelterApi = useMemo(
@@ -188,7 +190,11 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
   )
 
   const applyTokens = useCallback(
-    async (tokens: AuthTokens | undefined, fallbackEmail?: string): Promise<SignInOutcome> => {
+    async (
+      tokens: AuthTokens | undefined,
+      fallbackEmail?: string,
+      profileDetails?: ActivateProfileInput,
+    ): Promise<SignInOutcome> => {
       const { accessToken, idToken } = extractJwtStrings(tokens)
       if (!accessToken) {
         clearSessionState(
@@ -213,39 +219,88 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      if (!info.isVerifiedGroupMember) {
-        // Keep the email-verified Cognito session alive in `unverified` state so the
-        // user can inspect/create ONLY their own pending shelter profile — never granting
-        // access to protected operational routes (/shelter, /cases, /resources, /insights).
-        let profile: ShelterProfileResponse | null = null
-        if (shelterApi.isConfigured) {
-          const profileRes = await shelterApi.getProfile()
-          if (profileRes.ok) {
-            profile = profileRes.data
-          }
-        }
-        setSession({ userId: info.userId, email: info.email })
-        setPendingProfile(profile)
-        const message =
-          profile?.verificationStatus === 'suspended'
-            ? 'Your shelter organisation is currently suspended or was not approved. Contact WarmPaws for more information.'
-            : 'Your shelter account is awaiting verification. Once approved by WarmPaws, rescue queue access will unlock.'
-        setStatus('unverified')
-        setAuthMessage(message)
-        return { status: 'unverified', message, profile }
+      if (!info.emailVerified) {
+        const message = 'Please verify your email address using the confirmation code before signing in.'
+        clearSessionState('unauthenticated', message)
+        return { status: 'email_not_confirmed', email: info.email, message }
       }
 
-      setPendingProfile(null)
-      setSession({ userId: info.userId, email: info.email })
+      let activeProfile: ShelterProfileResponse | null = null
+
+      // Automatically activate email-verified shelter users not yet in `verified_shelters`.
+      if (!info.isVerifiedGroupMember) {
+        if (!cognito || !shelterApi.isConfigured) {
+          const message =
+            'Shelter activation service is not configured yet. Set VITE_API_BASE_URL to continue.'
+          clearSessionState('unauthenticated', message)
+          return { status: 'error', message }
+        }
+
+        const shelterName =
+          profileDetails?.shelterName?.trim() ||
+          info.requestedOrg?.trim() ||
+          (info.email ? info.email.split('@')[0] : 'Shelter Account')
+        const contactPhone =
+          profileDetails?.contactPhone?.trim() || info.phoneNumber?.trim() || '0000000'
+
+        const activationRes = await shelterApi.registerProfile({
+          shelterName: shelterName.length >= 2 ? shelterName : 'Shelter Account',
+          contactPhone,
+          ...(info.email ? { contactEmail: info.email } : {}),
+        })
+
+        if (!activationRes.ok) {
+          const message = formatShelterApiError(activationRes)
+          clearSessionState('unauthenticated', message)
+          return { status: 'error', message }
+        }
+
+        activeProfile = activationRes.data
+
+        // Refresh tokens so the newly added `verified_shelters` group claim is present in the JWT.
+        try {
+          const refreshed = await cognito.fetchAuthSession({ forceRefresh: true })
+          const refreshedStrings = extractJwtStrings(refreshed.tokens)
+          if (!refreshedStrings.accessToken) {
+            throw new Error('missing_refreshed_token')
+          }
+          const refreshedInfo = buildShelterSessionInfo({
+            accessToken: refreshedStrings.accessToken,
+            idToken: refreshedStrings.idToken,
+            fallbackEmail: info.email,
+          })
+          if (!refreshedInfo || !refreshedInfo.isVerifiedGroupMember) {
+            const message =
+              'Your account was activated, but your session did not refresh yet. Please sign in again.'
+            clearSessionState('unauthenticated', message)
+            return { status: 'error', message }
+          }
+        } catch {
+          const message =
+            'Your account is active. Please sign in once more to load your shelter session.'
+          clearSessionState('unauthenticated', message)
+          return { status: 'error', message }
+        }
+      }
+
+      setSession({
+        userId: info.userId,
+        email: info.email,
+        ...(activeProfile?.shelterName ? { shelterName: activeProfile.shelterName } : {}),
+      })
       setAuthMessage(null)
       setStatus('authenticated')
       return { status: 'signed_in' }
     },
-    [clearSessionState, shelterApi],
+    [clearSessionState, cognito, shelterApi],
   )
 
   const resolveSignInOutput = useCallback(
-    async (output: SignInOutput, fallbackEmail?: string): Promise<SignInOutcome> => {
+    async (
+      output: SignInOutput,
+      fallbackEmail?: string,
+      profileDetails?: ActivateProfileInput,
+    ): Promise<SignInOutcome> => {
       if (!cognito) {
         return {
           status: 'error',
@@ -255,7 +310,7 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
 
       if (output.isSignedIn) {
         const authSession = await cognito.fetchAuthSession()
-        return await applyTokens(authSession.tokens, fallbackEmail)
+        return await applyTokens(authSession.tokens, fallbackEmail, profileDetails)
       }
 
       const step = output.nextStep.signInStep
@@ -269,7 +324,7 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
         return {
           status: 'email_not_confirmed',
           email: fallbackEmail ?? '',
-          message: 'Please confirm your email address with the verification code sent to your inbox.',
+          message: 'Please verify your email address with the confirmation code sent to your inbox.',
         }
       }
       if (step === 'RESET_PASSWORD') {
@@ -305,7 +360,6 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
         if (!active) return
         void cognito.signOut().catch(() => {})
         setSession(null)
-        setPendingProfile(null)
         setAuthMessage('Your previous session expired. Please sign in again.')
         setStatus('session_expired')
       })
@@ -316,7 +370,11 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
   }, [cognito, applyTokens])
 
   const signIn = useCallback(
-    async (email: string, password: string): Promise<SignInOutcome> => {
+    async (
+      email: string,
+      password: string,
+      profileDetails?: ActivateProfileInput,
+    ): Promise<SignInOutcome> => {
       if (!cognito) {
         return {
           status: 'error',
@@ -337,7 +395,7 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
           username: trimmedEmail,
           password,
         })
-        return await resolveSignInOutput(output, trimmedEmail)
+        return await resolveSignInOutput(output, trimmedEmail, profileDetails)
       } catch (error) {
         const code =
           typeof error === 'object' && error !== null && 'code' in error
@@ -347,7 +405,7 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
           return {
             status: 'email_not_confirmed',
             email: trimmedEmail,
-            message: 'Please confirm your email address with the verification code sent to your inbox.',
+            message: 'Please verify your email address with the confirmation code sent to your inbox.',
           }
         }
         return { status: 'error', message: mapCognitoError(error) }
@@ -443,21 +501,6 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
     [cognito],
   )
 
-  const refreshPendingProfile = useCallback(async (): Promise<ShelterProfileResponse | null> => {
-    if (!cognito) return null
-    try {
-      const authSession = await cognito.fetchAuthSession({ forceRefresh: true })
-      const outcome = await applyTokens(authSession.tokens, session?.email)
-      if (outcome.status === 'unverified') {
-        return outcome.profile ?? null
-      }
-      return null
-    } catch {
-      clearSessionState('session_expired', 'Your session has expired. Please sign in again.')
-      return null
-    }
-  }, [cognito, applyTokens, session, clearSessionState])
-
   const completeNewPassword = useCallback(
     async (newPassword: string): Promise<SignInOutcome> => {
       if (!cognito) {
@@ -511,7 +554,6 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
   const value: ShelterAuthValue = {
     status,
     session,
-    pendingProfile,
     isAuthenticated: status === 'authenticated' && session !== null,
     isCognitoConfigured: env.cognito.isConfigured,
     authMessage,
@@ -520,7 +562,6 @@ export function ShelterAuthProvider({ children }: { children: ReactNode }) {
     signUpShelter,
     confirmShelterEmail,
     resendShelterConfirmationCode,
-    refreshPendingProfile,
     completeNewPassword,
     submitMfaCode,
     cancelChallenge,

@@ -53,13 +53,23 @@ export async function authorizeVerifiedShelter(
     }
   }
 
+  const emailVerified = claims?.email_verified
+  if (emailVerified === false || emailVerified === 'false') {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: 'forbidden',
+      message: 'Email verification is required to access shelter operations.',
+    }
+  }
+
   const groups = parseCognitoGroups(claims?.['cognito:groups'])
   if (!groups.includes(VERIFIED_SHELTERS_GROUP)) {
     return {
       ok: false,
       statusCode: 403,
       error: 'forbidden',
-      message: 'Account is not authorised for shelter operations.',
+      message: 'Shelter account is not active. Complete email verification to continue.',
     }
   }
 
@@ -69,7 +79,10 @@ export async function authorizeVerifiedShelter(
       ok: false,
       statusCode: 403,
       error: 'forbidden',
-      message: 'Shelter organisation is not verified.',
+      message:
+        shelter?.verificationStatus === 'suspended'
+          ? 'Shelter account is suspended.'
+          : 'Shelter account is not active. Complete email verification to continue.',
     }
   }
 

@@ -126,7 +126,7 @@ export default function ShelterLayout() {
 
       <footer className="border-t hairline-rule px-5 py-5 text-xs text-charcoal-500 md:px-8">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
-          <span>{session.shelterName ?? session.email ?? 'Verified shelter'}</span>
+          <span>{session.shelterName ?? session.email ?? 'Account active'}</span>
           <span>WarmPaws Shelter Operations</span>
         </div>
       </footer>

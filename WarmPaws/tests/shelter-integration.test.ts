@@ -63,11 +63,21 @@ test('cognitoAuth parses groups strictly, blocks spoofed groups, and checks expi
   assert.equal(isTokenExpired(verifiedToken), false)
   assert.equal(isTokenExpired(expiredToken), true)
 
-  const idToken = fakeJwt({ sub: 'user-123', email: 'team@shelter.org' })
+  const idToken = fakeJwt({
+    sub: 'user-123',
+    email: 'team@shelter.org',
+    email_verified: true,
+    'custom:requestedOrg': 'Green Haven Rescue',
+    phone_number: '+919876543210',
+    'cognito:groups': ['verified_shelters'],
+  })
   const info = buildShelterSessionInfo({ accessToken: verifiedToken, idToken })
   assert.deepEqual(info, {
     userId: 'user-123',
     email: 'team@shelter.org',
+    emailVerified: true,
+    requestedOrg: 'Green Haven Rescue',
+    phoneNumber: '+919876543210',
     isVerifiedGroupMember: true,
   })
 
@@ -365,7 +375,7 @@ test('shelter registration helpers validate passwords, normalize E.164 phone num
             shelterName: 'Hope Paws',
             contactEmail: 'hope@shelter.org',
             primaryRegion: 'Not specified',
-            verificationStatus: 'pending',
+            verificationStatus: 'verified',
             createdAt: '2026-12-20T04:00:00.000Z',
           })
         }
@@ -376,7 +386,7 @@ test('shelter registration helpers validate passwords, normalize E.164 phone num
           contactEmail: 'hope@shelter.org',
           contactPhone: '+919876543210',
           primaryRegion: 'Not specified',
-          verificationStatus: 'pending',
+          verificationStatus: 'verified',
           createdAt: '2026-12-20T04:00:00.000Z',
         })
       },
@@ -398,7 +408,7 @@ test('shelter registration helpers validate passwords, normalize E.164 phone num
   })
   assert.equal(regRes.ok, true)
   if (regRes.ok) {
-    assert.equal(regRes.data.verificationStatus, 'pending')
+    assert.equal(regRes.data.verificationStatus, 'verified')
   }
   assert.deepEqual(seenAuthHeaders, ['Bearer id-jwt', 'Bearer id-jwt'])
   assert.equal(forbiddenCalls, 0)

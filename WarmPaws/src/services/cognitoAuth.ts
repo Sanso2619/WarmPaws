@@ -11,6 +11,9 @@ export const VERIFIED_SHELTERS_GROUP = 'verified_shelters'
 export interface DecodedTokenClaims {
   sub?: string
   email?: string
+  emailVerified?: boolean
+  requestedOrg?: string
+  phoneNumber?: string
   groups: string[]
   exp?: number
 }
@@ -49,6 +52,17 @@ export function decodeJwtClaims(token: string): DecodedTokenClaims | null {
     return {
       ...(typeof claims.sub === 'string' ? { sub: claims.sub } : {}),
       ...(typeof claims.email === 'string' ? { email: claims.email } : {}),
+      ...(typeof claims.email_verified === 'boolean'
+        ? { emailVerified: claims.email_verified }
+        : claims.email_verified === 'true'
+          ? { emailVerified: true }
+          : claims.email_verified === 'false'
+            ? { emailVerified: false }
+            : {}),
+      ...(typeof claims['custom:requestedOrg'] === 'string'
+        ? { requestedOrg: claims['custom:requestedOrg'] }
+        : {}),
+      ...(typeof claims.phone_number === 'string' ? { phoneNumber: claims.phone_number } : {}),
       groups: parseCognitoGroups(claims['cognito:groups']),
       ...(typeof claims.exp === 'number' && Number.isFinite(claims.exp) ? { exp: claims.exp } : {}),
     }
@@ -141,14 +155,26 @@ export function buildShelterSessionInfo(input: {
   accessToken: string
   idToken?: string
   fallbackEmail?: string
-}): { userId: string; email: string; isVerifiedGroupMember: boolean } | null {
+}): {
+  userId: string
+  email: string
+  emailVerified: boolean
+  requestedOrg?: string
+  phoneNumber?: string
+  isVerifiedGroupMember: boolean
+} | null {
   const accessClaims = decodeJwtClaims(input.accessToken)
   if (!accessClaims || !accessClaims.sub) return null
   const idClaims = input.idToken ? decodeJwtClaims(input.idToken) : null
   const email = idClaims?.email ?? accessClaims.email ?? input.fallbackEmail ?? ''
+  const emailVerified = idClaims?.emailVerified ?? accessClaims.emailVerified ?? true
+  const groups = idClaims?.groups.length ? idClaims.groups : accessClaims.groups
   return {
     userId: accessClaims.sub,
     email,
-    isVerifiedGroupMember: accessClaims.groups.includes(VERIFIED_SHELTERS_GROUP),
+    emailVerified,
+    ...(idClaims?.requestedOrg ? { requestedOrg: idClaims.requestedOrg } : {}),
+    ...(idClaims?.phoneNumber ? { phoneNumber: idClaims.phoneNumber } : {}),
+    isVerifiedGroupMember: groups.includes(VERIFIED_SHELTERS_GROUP),
   }
 }

@@ -237,3 +237,48 @@ export interface ShelterCaseMutationResponse {
   assignedResponderName?: string
   outcomeSummary?: string
 }
+
+export type ShelterResourceCategory = 'warmth' | 'nutrition' | 'operations'
+
+export interface ShelterResourceView {
+  resourceId: string
+  label: string
+  category: ShelterResourceCategory
+  quantity: number
+  unit: string
+  target: number
+  isShortage: boolean
+  shortfall: number
+  version: number
+  updatedAt: string
+  note?: string
+}
+
+export interface ShelterResourceListResponse {
+  items: ShelterResourceView[]
+}
+
+export interface CreateShelterResourceRequest {
+  label: string
+  category: ShelterResourceCategory
+  quantity: number
+  target: number
+  unit: string
+  note?: string
+}
+
+export interface UpdateShelterResourceRequest {
+  label?: string
+  category?: ShelterResourceCategory
+  quantity?: number
+  quantityDelta?: number
+  target?: number
+  unit?: string
+  note?: string | null
+  expectedVersion?: number
+}
+
+export interface DeleteShelterResourceResponse {
+  resourceId: string
+  deleted: true
+}

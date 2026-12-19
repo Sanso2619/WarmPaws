@@ -155,6 +155,7 @@ export interface ShelterResourceRecord {
   unit: string
   category: 'warmth' | 'nutrition' | 'operations'
   updatedAt: string
+  version: number
   note?: string
 }
 

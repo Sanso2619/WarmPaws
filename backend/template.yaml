@@ -229,8 +229,10 @@ Resources:
   #   PATCH  /shelter/cases/{caseId}/status   (implemented below; validates allowed status transitions)
   #   GET    /shelter/cases/{caseId}/photo    (returns short-lived S3 GET presigned URL)
   #   POST   /shelter/cases/{caseId}/notes    (writes internalNotes; never public)
-  #   GET    /shelter/resources               (scoped to caller's shelterId)
-  #   PUT    /shelter/resources               (scoped to caller's shelterId)
+  #   GET    /shelter/resources               (implemented below; scoped to caller's shelterId)
+  #   POST   /shelter/resources               (implemented below; server-generated resourceId)
+  #   PATCH  /shelter/resources/{resourceId}  (implemented below; conditional stock updates)
+  #   DELETE /shelter/resources/{resourceId}  (implemented below; scoped delete)
   #   GET    /shelter/insights                (regional risk & unmet needs summary)
   #
   # Platform approver routes (Auth: CognitoJwtAuthorizer + platform_approvers group):
@@ -706,6 +708,128 @@ Resources:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
           - '@aws-sdk/client-s3'
+
+  # ---------------------------------------------------------------------------
+  # C6. AWS Lambda — Shelter Resources API (Verified Shelters Only)
+  # ---------------------------------------------------------------------------
+  ShelterResourcesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-shelter-resources'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ShelterResourcesExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-resources-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShelterResourcesLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt ShelterResourcesLogGroup.Arn
+                  - !Sub '${ShelterResourcesLogGroup.Arn}:*'
+        - PolicyName: ShelterResourcesVerifyShelterPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${SheltersTable.Arn}/index/OwnerUserIdIndex'
+        - PolicyName: ShelterResourcesTablePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource:
+                  - !GetAtt ShelterResourcesTable.Arn
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  ShelterResourcesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-resources'
+      Description: Verified shelter inventory CRUD and safe stock update API.
+      CodeUri: src/functions/shelter-resources/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt ShelterResourcesExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ShelterResourcesLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          SHELTERS_TABLE_NAME: !Ref SheltersTable
+          RESOURCES_TABLE_NAME: !Ref ShelterResourcesTable
+      Events:
+        ShelterResourcesList:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/resources
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ShelterResourcesCreate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/resources
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ShelterResourcesUpdate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/resources/{resourceId}
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ShelterResourcesDelete:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/resources/{resourceId}
+            Method: DELETE
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
 
   # ---------------------------------------------------------------------------
   # D. Amazon DynamoDB — Application Metadata Tables

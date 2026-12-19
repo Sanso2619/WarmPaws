@@ -209,8 +209,8 @@ Resources:
   # Public routes (Auth: NONE — validate inputs & rate-limit strictly):
   #   GET    /health                          (implemented below)
   #   POST   /reports                         (implemented below; server computes urgency + trackingTokenHash)
+  #   GET    /track/{caseId}                  (implemented below; requires X-Tracking-Token header)
   #   POST   /uploads/presign                 (short-lived S3 PUT to uploads/pending/)
-  #   GET    /track/{caseId}                  (requires X-Tracking-Token; returns PublicReportView)
   #   GET    /explore                         (returns public sightings, hazards & stations)
   #   POST   /sightings                       (community sighting submission)
   #   POST   /hazards                         (community hazard submission)
@@ -374,6 +374,89 @@ Resources:
             ApiId: !Ref WarmPawsApi
             Path: /reports
             Method: POST
+            Auth:
+              Authorizer: NONE
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/*'
+
+  # ---------------------------------------------------------------------------
+  # C3. AWS Lambda — Secure Public Report Tracking (Least-Privilege Role)
+  # ---------------------------------------------------------------------------
+  TrackReportLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-track-report'
+      RetentionInDays: !Ref LogRetentionDays
+
+  TrackReportExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-track-report-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: TrackReportLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt TrackReportLogGroup.Arn
+                  - !Sub '${TrackReportLogGroup.Arn}:*'
+        - PolicyName: TrackReportDynamoDbReadPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource:
+                  - !GetAtt ReportsTable.Arn
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  TrackReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-track-report'
+      Description: Secure public animal rescue report tracking handler (GET /track/{caseId}).
+      CodeUri: src/functions/track-report/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt TrackReportExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref TrackReportLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          REPORTS_TABLE_NAME: !Ref ReportsTable
+      Events:
+        TrackReportGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /track/{caseId}
+            Method: GET
             Auth:
               Authorizer: NONE
     Metadata:

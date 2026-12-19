@@ -1,0 +1,34 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /track/{caseId}",
+  "rawPath": "/track/WP-9F4K2M7Q8A",
+  "rawQueryString": "",
+  "headers": {
+    "accept": "application/json",
+    "x-tracking-token": "replace-with-token-from-post-reports",
+    "host": "example.execute-api.ap-south-1.amazonaws.com",
+    "user-agent": "local-sam-test/1.0"
+  },
+  "pathParameters": {
+    "caseId": "WP-9F4K2M7Q8A"
+  },
+  "requestContext": {
+    "accountId": "000000000000",
+    "apiId": "local-api",
+    "domainName": "example.execute-api.ap-south-1.amazonaws.com",
+    "domainPrefix": "example",
+    "http": {
+      "method": "GET",
+      "path": "/track/WP-9F4K2M7Q8A",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "127.0.0.1",
+      "userAgent": "local-sam-test/1.0"
+    },
+    "requestId": "sample-track-request-001",
+    "routeKey": "GET /track/{caseId}",
+    "stage": "$default",
+    "time": "19/Dec/2026:01:55:00 +0000",
+    "timeEpoch": 1797645300000
+  },
+  "isBase64Encoded": false
+}

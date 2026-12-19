@@ -100,3 +100,26 @@ export interface CreateReportResponse {
   createdAt: string
   message: string
 }
+
+/**
+ * Safe public status view returned by `GET /track/{caseId}`.
+ * Deliberately excludes reporterContact, exact coordinates, reporterLocation,
+ * locationLabel, notes, internalNotes, assignedResponderName, assignedShelterId,
+ * imageKey, urgency scores/factors, and trackingTokenHash.
+ */
+export interface TrackReportResponse {
+  caseId: string
+  species: Species
+  neighbourhood: string
+  status: ReportStatus
+  urgencyLevel: UrgencyLevel
+  createdAt: string
+  updatedAt: string
+  statusHistory: Array<{
+    status: ReportStatus
+    at: string
+    publicNote?: string
+  }>
+  assignedShelterName?: string
+  outcomeSummary?: string
+}

@@ -133,6 +133,8 @@ export interface ShelterCaseDetailView extends PublicReportView {
 /** Stored item shape for the `SheltersTable` DynamoDB table. */
 export interface ShelterRecord {
   shelterId: string
+  /** Trusted Cognito user `sub` mapped via `OwnerUserIdIndex` (never client-supplied). */
+  ownerUserId?: string
   organisationCode: string
   shelterName: string
   verificationStatus: ShelterVerificationStatus

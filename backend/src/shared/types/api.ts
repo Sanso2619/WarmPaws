@@ -143,3 +143,97 @@ export interface PresignUploadResponse {
   expiresIn: number
   maxBytes: number
 }
+
+export type ShelterDecision = 'accept' | 'decline'
+
+export interface ShelterCaseSummary {
+  caseId: string
+  species: Species
+  conditions: AnimalCondition[]
+  neighbourhood: string
+  locationLabel: string
+  urgencyLevel: UrgencyLevel
+  urgencyScore: number
+  status: ReportStatus
+  createdAt: string
+  updatedAt: string
+  hasPhoto: boolean
+  assignedShelterId?: string
+  assignedShelterName?: string
+  assignedResponderName?: string
+}
+
+export interface ShelterCaseListResponse {
+  scope: 'incoming' | 'mine'
+  items: ShelterCaseSummary[]
+  nextCursor?: string
+}
+
+/**
+ * Authorised shelter detail view. Deliberately excludes `trackingTokenHash`,
+ * raw bucket names, and permanent public S3 URLs.
+ */
+export interface ShelterCaseDetailResponse {
+  caseId: string
+  createdAt: string
+  updatedAt: string
+  neighbourhood: string
+  locationLabel: string
+  coordinates: Coordinates
+  reporterLocation?: Coordinates
+  reporterContact?: string
+  species: Species
+  speciesConfirmedByHuman: boolean
+  conditions: AnimalCondition[]
+  notes: string
+  ambientTempC?: number
+  windKph?: number
+  urgency: {
+    score: number
+    level: UrgencyLevel
+    factors: Array<{ label: string; points: number; detail: string }>
+  }
+  status: ReportStatus
+  statusHistory: Array<{
+    status: ReportStatus
+    at: string
+    publicNote?: string
+    actorLabel?: string
+  }>
+  assignedShelterId?: string
+  assignedShelterName?: string
+  assignedResponderName?: string
+  internalNotes: Array<{
+    id: string
+    at: string
+    authorLabel: string
+    text: string
+  }>
+  outcomeSummary?: string
+  photoPresignedUrl?: string
+  photoExpiresIn?: number
+}
+
+export interface ShelterDecisionRequest {
+  decision: ShelterDecision
+  reason?: string
+}
+
+export interface ShelterStatusUpdateRequest {
+  status: ReportStatus
+  expectedCurrentStatus?: ReportStatus
+  publicNote?: string
+  internalNote?: string
+  outcomeSummary?: string
+  assignedResponderName?: string
+}
+
+export interface ShelterCaseMutationResponse {
+  caseId: string
+  status: ReportStatus
+  updatedAt: string
+  assignedShelterId: string
+  assignedShelterName: string
+  assignedResponderName?: string
+  outcomeSummary?: string
+}

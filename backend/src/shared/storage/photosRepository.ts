@@ -24,6 +24,11 @@ export interface PhotosPresignRepository {
   createPresignedUploadUrl(params: PresignUploadParams): Promise<string>
 }
 
+export interface PhotosReadPresignRepository {
+  /** Generates a short-lived presigned S3 GET URL for authorised shelter review only. */
+  createPresignedReadUrl(key: string, expiresInSeconds: number): Promise<string>
+}
+
 export type PendingPhotoVerificationResult =
   | { ok: true }
   | { ok: false; reason: 'not_found' | 'invalid_type' | 'invalid_size' | 'invalid_signature' }
@@ -169,6 +174,49 @@ export function createS3PendingPhotosVerifier(bucketName: string): PendingPhotos
         }
         throw error
       }
+    },
+  }
+}
+
+/**
+ * Generates short-lived presigned GET URLs for authorised shelter staff only.
+ * Never returns permanent public URLs and restricts keys to WarmPaws prefixes.
+ */
+export function createS3PhotosReadPresignRepository(bucketName: string): PhotosReadPresignRepository {
+  let bundlePromise: Promise<{
+    s3Client: S3ClientType
+    GetObjectCommand: typeof GetObjectCommandType
+    getSignedUrl: (
+      client: S3ClientType,
+      command: InstanceType<typeof GetObjectCommandType>,
+      options: { expiresIn: number },
+    ) => Promise<string>
+  }> | null = null
+
+  function getBundle() {
+    if (!bundlePromise) {
+      bundlePromise = (async () => {
+        const [{ s3Client, GetObjectCommand }, { getSignedUrl }] = await Promise.all([
+          createS3ClientBundle(),
+          import('@aws-sdk/s3-request-presigner'),
+        ])
+        return { s3Client, GetObjectCommand, getSignedUrl }
+      })()
+    }
+    return bundlePromise
+  }
+
+  return {
+    async createPresignedReadUrl(key: string, expiresInSeconds: number): Promise<string> {
+      if (!key.startsWith('uploads/pending/') && !key.startsWith('reports/')) {
+        throw new Error('unsupported_photo_key_prefix')
+      }
+      const { s3Client, GetObjectCommand, getSignedUrl } = await getBundle()
+      const command = new GetObjectCommand({
+        Bucket: bucketName,
+        Key: key,
+      })
+      return getSignedUrl(s3Client, command, { expiresIn: expiresInSeconds })
     },
   }
 }

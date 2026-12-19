@@ -223,11 +223,11 @@ Resources:
   # Protected shelter routes (Auth: CognitoJwtAuthorizer + verified_shelters group
   #   + SheltersTable verificationStatus === 'verified' + shelterId tenant scoping):
   #   POST   /shelter/onboarding              (registers pending shelter application)
-  #   GET    /shelter/cases                   (unassigned queue + own shelterId cases)
-  #   GET    /shelter/cases/{caseId}          (ShelterCaseDetailView; verifies tenant access)
+  #   GET    /shelter/cases                   (implemented below; unassigned queue + own shelterId cases)
+  #   GET    /shelter/cases/{caseId}          (implemented below; verifies tenant access + presigned photo GET)
+  #   POST   /shelter/cases/{caseId}/decision (implemented below; atomic accept/decline)
+  #   PATCH  /shelter/cases/{caseId}/status   (implemented below; validates allowed status transitions)
   #   GET    /shelter/cases/{caseId}/photo    (returns short-lived S3 GET presigned URL)
-  #   POST   /shelter/cases/{caseId}/accept   (atomic conditional update on assignedShelterId)
-  #   PATCH  /shelter/cases/{caseId}/status   (validates allowed status transitions)
   #   POST   /shelter/cases/{caseId}/notes    (writes internalNotes; never public)
   #   GET    /shelter/resources               (scoped to caller's shelterId)
   #   PUT    /shelter/resources               (scoped to caller's shelterId)
@@ -571,6 +571,143 @@ Resources:
           - '@aws-sdk/client-s3'
 
   # ---------------------------------------------------------------------------
+  # C5. AWS Lambda — Shelter Case Management API (Verified Shelters Only)
+  # ---------------------------------------------------------------------------
+  ShelterCasesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-shelter-cases'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ShelterCasesExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-cases-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShelterCasesLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt ShelterCasesLogGroup.Arn
+                  - !Sub '${ShelterCasesLogGroup.Arn}:*'
+        - PolicyName: ShelterCasesVerifyShelterPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${SheltersTable.Arn}/index/OwnerUserIdIndex'
+        - PolicyName: ShelterCasesReportsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt ReportsTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${ReportsTable.Arn}/index/StatusUrgencyIndex'
+                  - !Sub '${ReportsTable.Arn}/index/ShelterUpdatedAtIndex'
+        - PolicyName: ShelterCasesPhotoReadPresignPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource:
+                  - !Sub '${AnimalPhotosBucket.Arn}/uploads/pending/*'
+                  - !Sub '${AnimalPhotosBucket.Arn}/reports/*'
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  ShelterCasesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-cases'
+      Description: Verified shelter case listing, detail, decision, and status update API.
+      CodeUri: src/functions/shelter-cases/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt ShelterCasesExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ShelterCasesLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          REPORTS_TABLE_NAME: !Ref ReportsTable
+          SHELTERS_TABLE_NAME: !Ref SheltersTable
+          PHOTOS_BUCKET_NAME: !Ref AnimalPhotosBucket
+      Events:
+        ShelterCasesList:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/cases
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ShelterCaseDetail:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/cases/{caseId}
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ShelterCaseDecision:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/cases/{caseId}/decision
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ShelterCaseStatusUpdate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/cases/{caseId}/status
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-s3'
+
+  # ---------------------------------------------------------------------------
   # D. Amazon DynamoDB — Application Metadata Tables
   # ---------------------------------------------------------------------------
   # Passwords, tokens, and AWS credentials are NEVER stored in DynamoDB.
@@ -642,6 +779,8 @@ Resources:
       AttributeDefinitions:
         - AttributeName: shelterId
           AttributeType: S
+        - AttributeName: ownerUserId
+          AttributeType: S
         - AttributeName: organisationCode
           AttributeType: S
         - AttributeName: verificationStatus
@@ -652,6 +791,13 @@ Resources:
         - AttributeName: shelterId
           KeyType: HASH
       GlobalSecondaryIndexes:
+        # Maps authenticated Cognito user `sub` to their authoritative shelter record.
+        - IndexName: OwnerUserIdIndex
+          KeySchema:
+            - AttributeName: ownerUserId
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
         - IndexName: OrganisationCodeIndex
           KeySchema:
             - AttributeName: organisationCode

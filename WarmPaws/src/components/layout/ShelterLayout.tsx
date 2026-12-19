@@ -31,9 +31,17 @@ function ShelterMark() {
 }
 
 export default function ShelterLayout() {
-  const { session, isAuthenticated, signOut } = useShelterAuth()
+  const { status, session, isAuthenticated, signOut } = useShelterAuth()
   const navigate = useNavigate()
   const { pathname } = useLocation()
+
+  if (status === 'loading') {
+    return (
+      <div className="flex min-h-svh items-center justify-center bg-ivory-100 px-6 text-sm text-charcoal-600">
+        Verifying your shelter session…
+      </div>
+    )
+  }
 
   if (!isAuthenticated || !session) {
     return <Navigate to="/shelter/login" replace />
@@ -88,12 +96,14 @@ export default function ShelterLayout() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-3">
-            <span
-              className="hidden max-w-[160px] truncate text-xs text-ivory-100/70 lg:inline"
-              title={session.shelterName}
-            >
-              {session.organisationCode}
-            </span>
+            {session.email && (
+              <span
+                className="hidden max-w-[180px] truncate text-xs text-ivory-100/70 lg:inline"
+                title={session.email}
+              >
+                {session.email}
+              </span>
+            )}
             <button
               type="button"
               onClick={handleLogout}
@@ -116,7 +126,7 @@ export default function ShelterLayout() {
 
       <footer className="border-t hairline-rule px-5 py-5 text-xs text-charcoal-500 md:px-8">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
-          <span>{session.shelterName}</span>
+          <span>{session.shelterName ?? session.email ?? 'Verified shelter'}</span>
           <span>WarmPaws Shelter Operations</span>
         </div>
       </footer>

@@ -1,217 +1,359 @@
-import { createContext, createElement, useContext, useState, type ReactNode } from 'react'
-import { readJson, writeJson } from '@/lib/storage'
+import {
+  CognitoAuth,
+  type AuthTokens,
+  type SignInOutput,
+} from 'amazon-cognito-identity-js'
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
+import { env } from '@/config/env'
+import {
+  buildShelterSessionInfo,
+  mapCognitoError,
+} from '@/services/cognitoAuth'
+import {
+  createConfiguredShelterApi,
+  type ShelterApi,
+} from '@/services/shelterApi'
 
-// Controlled shelter session & registration adapter.
-// Designed so a production identity provider (e.g. Amazon Cognito) can replace
-// signIn / signUp without changing route guards or shelter views.
-// Local browser registration is strictly for single-browser evaluation and is
-// NOT production authentication or cross-device security.
+// Amazon Cognito Shelter Portal authentication provider (amazon-cognito-identity-js v10).
+//
+// Security guarantees:
+// - Uses SRP authentication (ALLOW_USER_SRP_AUTH) and automatic refresh-token renewal
+//   managed strictly by the Cognito SDK (never manual localStorage/sessionStorage JWT writes).
+// - Zero hardcoded credentials, zero demo logins, zero public shelter self-registration.
+// - Enforces `verified_shelters` Cognito group membership for UI access AND relies on
+//   server-side API Gateway JWT + Lambda + DynamoDB verification as authoritative truth.
 
-const SESSION_KEY = 'warmpaws:shelter-session-v1'
-const ACCOUNTS_STORAGE_KEY = 'shelter-accounts-v1'
+export type ShelterAuthStatus =
+  | 'loading'
+  | 'not_configured'
+  | 'unauthenticated'
+  | 'authenticated'
+  | 'unverified'
+  | 'session_expired'
 
 export interface ShelterSession {
-  shelterName: string
-  organisationCode: string
-  signedInAt: string
+  userId: string
+  email: string
+  shelterName?: string
 }
 
-interface StoredShelterAccount {
-  shelterName: string
-  organisationCode: string
-  passphraseDigest: string
-  createdAt: string
-}
-
-export const DEMO_SHELTER_ACCESS = {
-  code: 'WP-SHELTER-01',
-  passphrase: 'warm',
-  shelterName: 'Northside Animal Care Collective',
-} as const
-
-// Lightweight non-reversible digest so raw passphrases are not written verbatim
-// into localStorage during local evaluation. Production auth must run server-side.
-function digestPassphrase(value: string): string {
-  const input = `warmpaws:${value.trim()}`
-  let h1 = 0xdeadbeef ^ input.length
-  let h2 = 0x41c6ce57 ^ input.length
-  for (let i = 0; i < input.length; i++) {
-    const ch = input.charCodeAt(i)
-    h1 = Math.imul(h1 ^ ch, 2654435761)
-    h2 = Math.imul(h2 ^ ch, 1597334677)
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0')
-}
-
-function readSession(): ShelterSession | null {
-  try {
-    const raw = window.sessionStorage.getItem(SESSION_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<ShelterSession>
-    if (typeof parsed.shelterName === 'string' && typeof parsed.organisationCode === 'string') {
-      return {
-        shelterName: parsed.shelterName,
-        organisationCode: parsed.organisationCode,
-        signedInAt: parsed.signedInAt ?? new Date().toISOString(),
-      }
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-function readAccounts(): StoredShelterAccount[] {
-  const saved = readJson<StoredShelterAccount[]>(ACCOUNTS_STORAGE_KEY, [])
-  return Array.isArray(saved) ? saved : []
-}
-
-function persistSession(next: ShelterSession): void {
-  try {
-    window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(next))
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-export interface SignUpInput {
-  shelterName: string
-  code: string
-  passphrase: string
-}
+export type SignInOutcome =
+  | { status: 'signed_in' }
+  | { status: 'new_password_required' }
+  | { status: 'mfa_required' }
+  | { status: 'unverified'; message: string }
+  | { status: 'error'; message: string }
 
 interface ShelterAuthValue {
+  status: ShelterAuthStatus
   session: ShelterSession | null
   isAuthenticated: boolean
-  registeredSheltersCount: number
-  signIn: (code: string, passphrase: string) => { ok: boolean; error?: string }
-  signUp: (input: SignUpInput) => { ok: boolean; error?: string }
+  isCognitoConfigured: boolean
+  authMessage: string | null
+  shelterApi: ShelterApi
+  signIn: (email: string, password: string) => Promise<SignInOutcome>
+  completeNewPassword: (newPassword: string) => Promise<SignInOutcome>
+  submitMfaCode: (code: string) => Promise<SignInOutcome>
+  cancelChallenge: () => void
+  clearAuthMessage: () => void
   signOut: () => void
 }
 
 const ShelterAuthContext = createContext<ShelterAuthValue | null>(null)
 
+function extractJwtStrings(tokens: AuthTokens | undefined): {
+  accessToken: string | null
+  idToken: string | undefined
+} {
+  if (!tokens) return { accessToken: null, idToken: undefined }
+  return {
+    accessToken: tokens.accessToken.toString(),
+    idToken: tokens.idToken?.toString(),
+  }
+}
+
 export function ShelterAuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<ShelterSession | null>(() =>
-    typeof window === 'undefined' ? null : readSession(),
+  const cognito = useMemo(() => {
+    if (!env.cognito.isConfigured) return null
+    return new CognitoAuth({
+      userPoolId: env.cognito.userPoolId,
+      clientId: env.cognito.appClientId,
+      region: env.cognito.region,
+    })
+  }, [])
+
+  const [status, setStatus] = useState<ShelterAuthStatus>(() =>
+    env.cognito.isConfigured ? 'loading' : 'not_configured',
   )
-  const [accounts, setAccounts] = useState<StoredShelterAccount[]>(() =>
-    typeof window === 'undefined' ? [] : readAccounts(),
+  const [session, setSession] = useState<ShelterSession | null>(null)
+  const [authMessage, setAuthMessage] = useState<string | null>(null)
+
+  const clearSessionState = useCallback(
+    (nextStatus: ShelterAuthStatus, message: string | null) => {
+      if (cognito) {
+        void cognito.signOut().catch(() => {})
+      }
+      setSession(null)
+      setStatus(nextStatus)
+      setAuthMessage(message)
+    },
+    [cognito],
   )
 
-  const signIn = (code: string, passphrase: string) => {
-    const trimmedCode = code.trim().toUpperCase()
-    const rawPass = passphrase.trim()
-
-    if (!trimmedCode || !rawPass) {
-      return { ok: false, error: 'Enter both your organisation code and passphrase.' }
-    }
-
-    // 1. Check registered shelter accounts first
-    const matchedAccount = accounts.find((acc) => acc.organisationCode === trimmedCode)
-    if (matchedAccount) {
-      if (matchedAccount.passphraseDigest !== digestPassphrase(rawPass)) {
+  const applyTokens = useCallback(
+    (tokens: AuthTokens | undefined, fallbackEmail?: string): SignInOutcome => {
+      const { accessToken, idToken } = extractJwtStrings(tokens)
+      if (!accessToken) {
+        clearSessionState(
+          'unauthenticated',
+          'Unable to establish a valid shelter session. Please sign in again.',
+        )
         return {
-          ok: false,
-          error: 'Incorrect passphrase for that organisation code. Please try again.',
+          status: 'error',
+          message: 'Unable to establish a valid shelter session. Please sign in again.',
         }
       }
-      const next: ShelterSession = {
-        shelterName: matchedAccount.shelterName,
-        organisationCode: matchedAccount.organisationCode,
-        signedInAt: new Date().toISOString(),
+
+      const info = buildShelterSessionInfo({ accessToken, idToken, fallbackEmail })
+      if (!info) {
+        clearSessionState(
+          'unauthenticated',
+          'Unable to read your session identity. Please sign in again.',
+        )
+        return {
+          status: 'error',
+          message: 'Unable to read your session identity. Please sign in again.',
+        }
       }
-      persistSession(next)
-      setSession(next)
-      return { ok: true }
-    }
 
-    // 2. Fallback to built-in sample shelter access when matching
-    if (
-      trimmedCode === DEMO_SHELTER_ACCESS.code &&
-      rawPass.toLowerCase() === DEMO_SHELTER_ACCESS.passphrase
-    ) {
-      const next: ShelterSession = {
-        shelterName: DEMO_SHELTER_ACCESS.shelterName,
-        organisationCode: trimmedCode,
-        signedInAt: new Date().toISOString(),
+      if (!info.isVerifiedGroupMember) {
+        const message =
+          'Your account is not assigned to a verified shelter organisation yet. Contact WarmPaws if you believe this is an error.'
+        clearSessionState('unverified', message)
+        return { status: 'unverified', message }
       }
-      persistSession(next)
-      setSession(next)
-      return { ok: true }
-    }
 
-    return {
-      ok: false,
-      error: 'Those shelter credentials were not recognised. Register your organisation if you are new.',
-    }
-  }
+      setSession({ userId: info.userId, email: info.email })
+      setAuthMessage(null)
+      setStatus('authenticated')
+      return { status: 'signed_in' }
+    },
+    [clearSessionState],
+  )
 
-  const signUp = (input: SignUpInput) => {
-    const shelterName = input.shelterName.trim()
-    const code = input.code.trim().toUpperCase()
-    const passphrase = input.passphrase.trim()
+  const resolveSignInOutput = useCallback(
+    async (output: SignInOutput, fallbackEmail?: string): Promise<SignInOutcome> => {
+      if (!cognito) {
+        return {
+          status: 'error',
+          message: 'Shelter authentication is not configured yet.',
+        }
+      }
 
-    if (shelterName.length < 2) {
-      return { ok: false, error: 'Enter your shelter or organisation name.' }
-    }
-    if (!/^[A-Z0-9-]{4,24}$/.test(code)) {
+      if (output.isSignedIn) {
+        const authSession = await cognito.fetchAuthSession()
+        return applyTokens(authSession.tokens, fallbackEmail)
+      }
+
+      const step = output.nextStep.signInStep
+      if (step === 'CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED') {
+        return { status: 'new_password_required' }
+      }
+      if (step === 'CONFIRM_SIGN_IN_WITH_TOTP_CODE') {
+        return { status: 'mfa_required' }
+      }
+      if (step === 'CONFIRM_SIGN_UP') {
+        return {
+          status: 'error',
+          message: 'Your email address is not verified yet. Contact WarmPaws for activation.',
+        }
+      }
+      if (step === 'RESET_PASSWORD') {
+        return {
+          status: 'error',
+          message: 'A password reset is required before signing in. Contact your coordinator.',
+        }
+      }
       return {
-        ok: false,
-        error: 'Organisation code must be 4–24 characters using letters, numbers, or hyphens.',
+        status: 'error',
+        message: 'Additional verification is required that this portal does not support yet.',
       }
-    }
-    if (passphrase.length < 4) {
-      return { ok: false, error: 'Choose a passphrase with at least 4 characters.' }
-    }
-    if (
-      code === DEMO_SHELTER_ACCESS.code ||
-      accounts.some((acc) => acc.organisationCode === code)
-    ) {
-      return {
-        ok: false,
-        error: 'That organisation code is already registered. Try signing in or pick another code.',
-      }
-    }
+    },
+    [cognito, applyTokens],
+  )
 
-    const newAccount: StoredShelterAccount = {
-      shelterName,
-      organisationCode: code,
-      passphraseDigest: digestPassphrase(passphrase),
-      createdAt: new Date().toISOString(),
+  // Restore and refresh existing SDK-managed session on mount.
+  useEffect(() => {
+    if (!cognito) return
+    let active = true
+
+    cognito
+      .fetchAuthSession()
+      .then((authSession) => {
+        if (!active) return
+        if (!authSession.tokens) {
+          setStatus('unauthenticated')
+          return
+        }
+        applyTokens(authSession.tokens)
+      })
+      .catch(() => {
+        if (!active) return
+        void cognito.signOut().catch(() => {})
+        setSession(null)
+        setAuthMessage('Your previous session expired. Please sign in again.')
+        setStatus('session_expired')
+      })
+
+    return () => {
+      active = false
     }
+  }, [cognito, applyTokens])
 
-    const updatedAccounts = [...accounts, newAccount]
-    setAccounts(updatedAccounts)
-    writeJson(ACCOUNTS_STORAGE_KEY, updatedAccounts)
-
-    const next: ShelterSession = {
-      shelterName,
-      organisationCode: code,
-      signedInAt: newAccount.createdAt,
-    }
-    persistSession(next)
-    setSession(next)
-    return { ok: true }
-  }
-
-  const signOut = () => {
+  const getAccessToken = useCallback(async (): Promise<string | null> => {
+    if (!cognito) return null
     try {
-      window.sessionStorage.removeItem(SESSION_KEY)
+      // CognitoAuth.fetchAuthSession automatically refreshes expired access tokens.
+      const authSession = await cognito.fetchAuthSession()
+      return authSession.tokens?.accessToken.toString() ?? null
     } catch {
-      // Ignore storage errors.
+      return null
     }
-    setSession(null)
-  }
+  }, [cognito])
+
+  const handleUnauthorized = useCallback(() => {
+    clearSessionState('session_expired', 'Your session has expired. Please sign in again.')
+  }, [clearSessionState])
+
+  const handleForbidden = useCallback(
+    (message: string) => {
+      clearSessionState(
+        'unverified',
+        message ||
+          'Your shelter organisation is pending verification or currently suspended.',
+      )
+    },
+    [clearSessionState],
+  )
+
+  const shelterApi = useMemo(
+    () =>
+      createConfiguredShelterApi(
+        env.apiBaseUrl,
+        {
+          getAccessToken,
+          onUnauthorized: handleUnauthorized,
+          onForbidden: handleForbidden,
+        },
+        env.apiTimeoutMs,
+      ),
+    [getAccessToken, handleUnauthorized, handleForbidden],
+  )
+
+  const signIn = useCallback(
+    async (email: string, password: string): Promise<SignInOutcome> => {
+      if (!cognito) {
+        return {
+          status: 'error',
+          message: env.cognito.hasInvalidConfig
+            ? 'Cognito configuration is invalid. Check VITE_COGNITO_REGION, VITE_COGNITO_USER_POOL_ID, and VITE_COGNITO_APP_CLIENT_ID.'
+            : 'Shelter authentication is not configured yet. Set the Cognito environment variables to sign in.',
+        }
+      }
+
+      const trimmedEmail = email.trim().toLowerCase()
+      if (!trimmedEmail || !password) {
+        return { status: 'error', message: 'Enter both your email address and password.' }
+      }
+
+      setAuthMessage(null)
+      try {
+        const output = await cognito.signIn({
+          username: trimmedEmail,
+          password,
+        })
+        return await resolveSignInOutput(output, trimmedEmail)
+      } catch (error) {
+        return { status: 'error', message: mapCognitoError(error) }
+      }
+    },
+    [cognito, resolveSignInOutput],
+  )
+
+  const completeNewPassword = useCallback(
+    async (newPassword: string): Promise<SignInOutcome> => {
+      if (!cognito) {
+        return { status: 'error', message: 'Please start sign-in again.' }
+      }
+      if (newPassword.length < 12) {
+        return {
+          status: 'error',
+          message:
+            'New password must be at least 12 characters with uppercase, lowercase, a number, and a symbol.',
+        }
+      }
+      try {
+        const output = await cognito.confirmSignIn({ challengeResponse: newPassword })
+        return await resolveSignInOutput(output)
+      } catch (error) {
+        return { status: 'error', message: mapCognitoError(error) }
+      }
+    },
+    [cognito, resolveSignInOutput],
+  )
+
+  const submitMfaCode = useCallback(
+    async (code: string): Promise<SignInOutcome> => {
+      if (!cognito) {
+        return { status: 'error', message: 'Please start sign-in again.' }
+      }
+      const trimmed = code.trim()
+      if (!/^\d{6}$/.test(trimmed)) {
+        return { status: 'error', message: 'Enter the 6-digit code from your authenticator app.' }
+      }
+      try {
+        const output = await cognito.confirmSignIn({ challengeResponse: trimmed })
+        return await resolveSignInOutput(output)
+      } catch (error) {
+        return { status: 'error', message: mapCognitoError(error) }
+      }
+    },
+    [cognito, resolveSignInOutput],
+  )
+
+  const cancelChallenge = useCallback(() => {
+    setAuthMessage(null)
+  }, [])
+
+  const clearAuthMessage = useCallback(() => {
+    setAuthMessage(null)
+  }, [])
+
+  const signOut = useCallback(() => {
+    clearSessionState('unauthenticated', null)
+  }, [clearSessionState])
 
   const value: ShelterAuthValue = {
+    status,
     session,
-    isAuthenticated: session !== null,
-    registeredSheltersCount: accounts.length,
+    isAuthenticated: status === 'authenticated' && session !== null,
+    isCognitoConfigured: env.cognito.isConfigured,
+    authMessage,
+    shelterApi,
     signIn,
-    signUp,
+    completeNewPassword,
+    submitMfaCode,
+    cancelChallenge,
+    clearAuthMessage,
     signOut,
   }
 

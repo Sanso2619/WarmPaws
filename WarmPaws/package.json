@@ -12,6 +12,7 @@
   "dependencies": {
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
+    "amazon-cognito-identity-js": "^10.0.4",
     "gsap": "^3.15.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.94.0",

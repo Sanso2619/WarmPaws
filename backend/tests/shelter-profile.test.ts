@@ -192,7 +192,7 @@ test('auto-activates email-verified shelter profile, adds to verified_shelters g
   assert.equal(JSON.parse(getRes.body).verificationStatus, 'verified')
 })
 
-test('promotes legacy pending profile to verified on retry and adds user to verified_shelters', async () => {
+test('promotes legacy pending profile to verified preserving identity/details, adds to verified_shelters, and avoids duplicates', async () => {
   const legacyPending: ShelterRecord = {
     shelterId: 'shl-legacy0000000001',
     ownerUserId: 'legacy-sub-1',
@@ -207,23 +207,128 @@ test('promotes legacy pending profile to verified on retry and adds user to veri
   }
   const repo = makeRepo([legacyPending])
   const groupActivator = makeActivator()
+  const logs: Array<Record<string, unknown>> = []
   const handler = createShelterProfileHandler({
     repository: repo,
     groupActivator,
     now: () => new Date('2026-12-20T05:00:00.000Z'),
+    logger: {
+      info: (_msg, meta) => logs.push(meta),
+      error: (_msg, meta) => logs.push(meta),
+    },
   })
 
-  const res = await handler(
+  // Unverified email must still be rejected even when a legacy pending profile exists.
+  const denied = await handler(
     makeEvent({
-      claims: { sub: 'legacy-sub-1', email: 'legacy@shelter.org', email_verified: true },
+      claims: { sub: 'legacy-sub-1', email: 'legacy@shelter.org', email_verified: false },
       body: JSON.stringify({}),
     }),
   )
+  assert.equal(denied.statusCode, 403)
+  assert.equal(JSON.parse(denied.body).error, 'email_not_verified')
+  assert.equal(repo.records[0].verificationStatus, 'pending')
+  assert.equal(groupActivator.addedUsers.length, 0)
+
+  // Email-verified sign-in activates the SAME profile even if request body carries fallback/different values.
+  const res = await handler(
+    makeEvent({
+      claims: { sub: 'legacy-sub-1', email: 'legacy@shelter.org', email_verified: true },
+      body: JSON.stringify({
+        shelterName: 'Different Fallback Name',
+        contactPhone: '0000000',
+        shelterId: 'shl-spoofed000000000',
+        organisationCode: 'WP-SPOOFED00',
+      }),
+    }),
+  )
   assert.equal(res.statusCode, 200)
-  assert.equal(JSON.parse(res.body).verificationStatus, 'verified')
+  const body = JSON.parse(res.body)
+  assert.equal(body.shelterId, 'shl-legacy0000000001')
+  assert.equal(body.organisationCode, 'WP-LEGACY0001')
+  assert.equal(body.shelterName, 'Legacy Shelter')
+  assert.equal(body.contactEmail, 'legacy@shelter.org')
+  assert.equal(body.contactPhone, '+919876543210')
+  assert.equal(body.primaryRegion, 'South Delhi')
+  assert.equal(body.createdAt, '2026-12-19T00:00:00.000Z')
+  assert.equal(body.verificationStatus, 'verified')
+
+  assert.equal(repo.records.length, 1)
   assert.equal(repo.records[0].verificationStatus, 'verified')
   assert.equal(repo.records[0].verifiedAt, '2026-12-20T05:00:00.000Z')
   assert.deepEqual(groupActivator.addedUsers, ['legacy-sub-1'])
+
+  const serializedLogs = JSON.stringify(logs)
+  assert.equal(serializedLogs.includes('legacy@shelter.org'), false)
+  assert.equal(serializedLogs.includes('98765'), false)
+  assert.equal(serializedLogs.includes('legacy-sub-1'), false)
+})
+
+test('handles concurrent activation conflicts cleanly for legacy pending profiles', async () => {
+  const legacyPending: ShelterRecord = {
+    shelterId: 'shl-race000000000001',
+    ownerUserId: 'race-sub-1',
+    organisationCode: 'WP-RACE000001',
+    shelterName: 'Race Shelter',
+    verificationStatus: 'pending',
+    primaryRegion: 'West Delhi',
+    contactEmail: 'race@shelter.org',
+    contactPhone: '+919876543210',
+    createdAt: '2026-12-19T00:00:00.000Z',
+    updatedAt: '2026-12-19T00:00:00.000Z',
+  }
+
+  let currentStatus: ShelterRecord['verificationStatus'] = 'verified'
+  let callCount = 0
+  const repo: ShelterProfileRepository = {
+    async getShelterByOwnerUserId() {
+      const state = callCount++ === 0 ? 'pending' : currentStatus
+      return { ...legacyPending, verificationStatus: state }
+    },
+    async existsByOrganisationCode() {
+      return false
+    },
+    async createActiveShelter() {
+      throw new Error('should_not_create_duplicate')
+    },
+    async activatePendingShelter() {
+      const err = new Error('ConditionalCheckFailedException')
+      err.name = 'ConditionalCheckFailedException'
+      throw err
+    },
+  }
+
+  const groupActivator = makeActivator()
+  const handler = createShelterProfileHandler({ repository: repo, groupActivator })
+
+  const verifiedRes = await handler(
+    makeEvent({
+      claims: { sub: 'race-sub-1', email: 'race@shelter.org', email_verified: true },
+      body: JSON.stringify({}),
+    }),
+  )
+  assert.equal(verifiedRes.statusCode, 200)
+  assert.equal(JSON.parse(verifiedRes.body).shelterId, 'shl-race000000000001')
+  assert.equal(JSON.parse(verifiedRes.body).verificationStatus, 'verified')
+  assert.deepEqual(groupActivator.addedUsers, ['race-sub-1'])
+
+  // If concurrent admin action suspended the profile, stay blocked and do not add group membership.
+  currentStatus = 'suspended'
+  callCount = 0
+  const suspendedActivator = makeActivator()
+  const suspendedHandler = createShelterProfileHandler({
+    repository: repo,
+    groupActivator: suspendedActivator,
+  })
+  const suspendedRes = await suspendedHandler(
+    makeEvent({
+      claims: { sub: 'race-sub-1', email: 'race@shelter.org', email_verified: true },
+      body: JSON.stringify({}),
+    }),
+  )
+  assert.equal(suspendedRes.statusCode, 403)
+  assert.equal(JSON.parse(suspendedRes.body).error, 'account_suspended')
+  assert.equal(suspendedActivator.addedUsers.length, 0)
 })
 
 test('blocks suspended shelter accounts without adding them to verified_shelters', async () => {

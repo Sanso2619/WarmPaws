@@ -200,11 +200,34 @@ export function createShelterProfileHandler(deps: ShelterProfileDeps) {
           }
 
           let activeRecord = existing
-          if (existing.verificationStatus === 'pending') {
-            activeRecord = await deps.repository.activatePendingShelter({
-              shelterId: existing.shelterId,
-              activatedAt: nowFn().toISOString(),
-            })
+          const wasPending = existing.verificationStatus === 'pending'
+          if (wasPending) {
+            try {
+              activeRecord = await deps.repository.activatePendingShelter({
+                shelterId: existing.shelterId,
+                activatedAt: nowFn().toISOString(),
+              })
+            } catch (error) {
+              if (!isConditionalCheckFailedError(error)) {
+                throw error
+              }
+              const latest = await deps.repository.getShelterByOwnerUserId(identity.userId)
+              if (!latest) {
+                throw error
+              }
+              if (latest.verificationStatus === 'suspended') {
+                return jsonResponse(
+                  403,
+                  {
+                    error: 'account_suspended',
+                    message: 'This shelter account is suspended.',
+                    requestId,
+                  },
+                  env,
+                )
+              }
+              activeRecord = latest
+            }
           }
 
           try {
@@ -224,6 +247,14 @@ export function createShelterProfileHandler(deps: ShelterProfileDeps) {
               },
               env,
             )
+          }
+
+          if (wasPending) {
+            logger.info('shelter_legacy_pending_activated', {
+              requestId,
+              shelterId: activeRecord.shelterId,
+              verificationStatus: activeRecord.verificationStatus,
+            })
           }
 
           return jsonResponse(200, toShelterProfileView(activeRecord), env)

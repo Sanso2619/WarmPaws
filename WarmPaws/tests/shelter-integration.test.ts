@@ -432,3 +432,40 @@ test('shelter registration helpers validate passwords, normalize E.164 phone num
   assert.equal(casesRes.ok, true)
   assert.equal(seenAuthHeaders[2], 'Bearer id-jwt')
 })
+
+test('registerProfile accepts HTTP 200 auto-activation of an existing legacy pending profile', async () => {
+  const api = createShelterApi(
+    createApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: async () =>
+        jsonRes(200, {
+          shelterId: 'shl-legacy0000000001',
+          organisationCode: 'WP-LEGACY0001',
+          shelterName: 'Legacy Shelter',
+          contactEmail: 'legacy@shelter.org',
+          contactPhone: '+919876543210',
+          primaryRegion: 'South Delhi',
+          verificationStatus: 'verified',
+          createdAt: '2026-12-19T00:00:00.000Z',
+          updatedAt: '2026-12-20T05:00:00.000Z',
+        }),
+    }),
+    {
+      getAccessToken: async () => 'access-jwt',
+      getIdToken: async () => 'id-jwt',
+    },
+  )
+
+  const res = await api.registerProfile({
+    shelterName: 'Fallback Name',
+    contactPhone: '0000000',
+    contactEmail: 'legacy@shelter.org',
+  })
+  assert.equal(res.ok, true)
+  if (res.ok) {
+    assert.equal(res.data.shelterId, 'shl-legacy0000000001')
+    assert.equal(res.data.organisationCode, 'WP-LEGACY0001')
+    assert.equal(res.data.shelterName, 'Legacy Shelter')
+    assert.equal(res.data.verificationStatus, 'verified')
+  }
+})

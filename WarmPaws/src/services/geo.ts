@@ -22,11 +22,14 @@ export function haversineKm(a: Coordinates, b: Coordinates): number {
 
 export function formatDistance(km: number): string {
   if (km < 1) return `${Math.round(km * 1000)} m`
+  if (km >= 100) return `${Math.round(km).toLocaleString()} km`
   return `${km.toFixed(1)} km`
 }
 
 export function formatCoords(coords: Coordinates): string {
-  return `${coords.lat.toFixed(4)}° N, ${coords.lng.toFixed(4)}° E`
+  const latDir = coords.lat >= 0 ? 'N' : 'S'
+  const lngDir = coords.lng >= 0 ? 'E' : 'W'
+  return `${Math.abs(coords.lat).toFixed(4)}° ${latDir}, ${Math.abs(coords.lng).toFixed(4)}° ${lngDir}`
 }
 
 export function timeAgo(iso: string): string {
@@ -38,4 +41,46 @@ export function timeAgo(iso: string): string {
   if (hours < 24) return `${hours}h ago`
   const days = Math.floor(hours / 24)
   return `${days}d ago`
+}
+
+export function formatClockTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  } catch {
+    return ''
+  }
+}
+
+export function getFreshnessLabel(iso: string): {
+  label: string
+  tone: 'fresh' | 'aging' | 'stale'
+} {
+  const hours = Math.max(0, (Date.now() - new Date(iso).getTime()) / 3600000)
+  if (hours < 2) return { label: `Recent · ${timeAgo(iso)}`, tone: 'fresh' }
+  if (hours < 10) return { label: `Earlier today · ${timeAgo(iso)}`, tone: 'aging' }
+  return { label: `Older entry · ${timeAgo(iso)}`, tone: 'stale' }
+}
+
+/** True when two coordinates are clearly in different regions (> 35 km). */
+export function isDifferentRegion(a: Coordinates, b: Coordinates): boolean {
+  return haversineKm(a, b) > 35
+}
+
+/** Strict runtime coordinate guard so map rendering never crashes on undefined/NaN values. */
+export function isValidCoordinates(value: unknown): value is Coordinates {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as { lat?: unknown; lng?: unknown }
+  return (
+    typeof candidate.lat === 'number' &&
+    typeof candidate.lng === 'number' &&
+    Number.isFinite(candidate.lat) &&
+    Number.isFinite(candidate.lng) &&
+    candidate.lat >= -90 &&
+    candidate.lat <= 90 &&
+    candidate.lng >= -180 &&
+    candidate.lng <= 180
+  )
 }

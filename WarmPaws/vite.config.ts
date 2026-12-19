@@ -6,10 +6,8 @@ import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
 export default defineConfig({
-  devtools: {
-    // Remove this `apply` property to enable devtools for build as well
-    apply: 'serve',
-  },
+  // Disable the floating Vite DevTools indicator overlay while keeping HMR intact
+  devtools: false,
   plugins: [
     react(),
     babel({ presets: [reactCompilerPreset()] }),

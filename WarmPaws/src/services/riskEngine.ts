@@ -12,8 +12,8 @@ import type {
 
 /**
  * Transparent, explainable urgency scoring (0–100).
- * Every point contribution is returned so volunteers and admins can inspect why
- * a case received its priority level.
+ * Every contributing factor is returned for plain-language review.
+ * Not a veterinary diagnosis or clinically validated predictor.
  */
 export function calculateUrgency(input: {
   conditions: AnimalCondition[]
@@ -23,65 +23,65 @@ export function calculateUrgency(input: {
 }): UrgencyBreakdown {
   const factors: UrgencyFactor[] = []
 
-  // Temperature exposure contribution (max 28)
   if (input.ambientTempC <= 4) {
     factors.push({
       label: 'Severe cold exposure',
       points: 28,
-      detail: `${input.ambientTempC}°C ambient temperature (critical threshold ≤ 4°C)`,
+      detail: `${input.ambientTempC}°C outside temperature`,
     })
   } else if (input.ambientTempC <= 8) {
     factors.push({
-      label: 'Low ambient temperature',
+      label: 'Low temperature',
       points: 20,
-      detail: `${input.ambientTempC}°C ambient temperature (high-risk threshold ≤ 8°C)`,
+      detail: `${input.ambientTempC}°C outside temperature`,
     })
   } else if (input.ambientTempC <= 13) {
     factors.push({
       label: 'Chilly conditions',
       points: 10,
-      detail: `${input.ambientTempC}°C ambient temperature`,
+      detail: `${input.ambientTempC}°C outside temperature`,
     })
   }
 
-  // Wind chill factor (max 10)
   if (input.windKph >= 18) {
     factors.push({
-      label: 'High wind chill',
+      label: 'Strong wind chill',
       points: 10,
-      detail: `${input.windKph} km/h wind speeds increase convective heat loss`,
+      detail: `${input.windKph} km/h wind increases heat loss`,
     })
   } else if (input.windKph >= 10) {
     factors.push({
       label: 'Moderate wind',
       points: 5,
-      detail: `${input.windKph} km/h breeze accelerates cooling`,
+      detail: `${input.windKph} km/h breeze speeds up cooling`,
     })
   }
 
-  // Observed condition weights
   const conditionWeights: Record<AnimalCondition, { points: number; label: string; detail: string }> = {
-    lethargic: { points: 24, label: 'Lethargic / unresponsive', detail: 'Possible advanced hypothermia or shock' },
-    injured: { points: 22, label: 'Visible injury', detail: 'Reduced mobility prevents finding warmth' },
-    wet_coat: { points: 18, label: 'Wet or iced coat', detail: 'Wet fur loses nearly all insulating value' },
-    under_vehicle: { points: 16, label: 'Under vehicle', detail: 'Immediate crush or engine-start danger' },
-    young_or_senior: { points: 15, label: 'Vulnerable age', detail: 'Puppies, kittens & seniors lose heat fastest' },
-    shivering: { points: 14, label: 'Active shivering', detail: 'Early physiological sign of cold stress' },
-    no_shelter: { points: 9, label: 'No shelter nearby', detail: 'Fully exposed to night air and frost' },
-    dehydrated: { points: 8, label: 'Dehydrated / weak', detail: 'Freezing water limits safe hydration' },
+    moving_normally: { points: 0, label: 'Moving normally', detail: 'Animal is mobile and responsive' },
+    lethargic: { points: 24, label: 'Weak or unable to stand', detail: 'Needs prompt shelter assessment' },
+    injured: { points: 22, label: 'Visible injury', detail: 'Reduced mobility limits seeking warmth' },
+    dehydrated: { points: 22, label: 'Unresponsive / dehydrated', detail: 'Requires immediate responder attention' },
+    wet_coat: { points: 18, label: 'Wet or exposed coat', detail: 'Wet fur loses insulating warmth rapidly' },
+    under_vehicle: { points: 16, label: 'Under vehicle', detail: 'Immediate risk if the vehicle starts' },
+    young_or_senior: { points: 15, label: 'Very young or alone', detail: 'Younger animals lose heat fastest' },
+    shivering: { points: 14, label: 'Visible shivering', detail: 'Active sign of cold discomfort' },
+    no_shelter: { points: 9, label: 'No shelter nearby', detail: 'Exposed to open air and frost' },
+    other: { points: 6, label: 'Other concern', detail: 'Marked for closer review' },
   }
 
   for (const cond of input.conditions) {
     const meta = conditionWeights[cond]
-    factors.push({ label: meta.label, points: meta.points, detail: meta.detail })
+    if (meta && meta.points > 0) {
+      factors.push({ label: meta.label, points: meta.points, detail: meta.detail })
+    }
   }
 
-  // Small-body vulnerability modifier
   if (input.species === 'bird' || input.species === 'cat') {
     factors.push({
-      label: 'Small body mass',
+      label: 'Small body size',
       points: 6,
-      detail: 'Higher surface-area-to-volume ratio accelerates cooling',
+      detail: 'Smaller animals cool down faster in winter wind',
     })
   }
 
@@ -95,9 +95,8 @@ export function calculateUrgency(input: {
 }
 
 /**
- * Computes explainable neighbourhood winter-risk priority from verifiable inputs.
- * Designed so the exact same pure formula can run inside an AWS Lambda /
- * EventBridge scheduled job when backend infrastructure is deployed.
+ * Explainable neighbourhood winter-risk prioritisation (0–100).
+ * Combines temperature, shelter/volunteer gaps, recent sightings, and wind.
  */
 export function calculateNeighbourhoodRisk(input: {
   id: string
@@ -118,37 +117,40 @@ export function calculateNeighbourhoodRisk(input: {
     input.shelterCapacity > 0
       ? input.openReports / Math.max(1, input.shelterCapacity)
       : input.openReports
-  const shelterGapRaw = Math.min(100, Math.round(demandRatio * 42 + Math.max(0, 4 - input.activeVolunteers) * 12))
+  const shelterGapRaw = Math.min(
+    100,
+    Math.round(demandRatio * 42 + Math.max(0, 4 - input.activeVolunteers) * 12),
+  )
   const sightingRaw = Math.min(100, Math.round((input.recentSightings / 16) * 100))
 
   const factors: NeighbourhoodRiskFactor[] = [
     {
-      name: 'Ambient cold exposure',
+      name: 'Cold exposure',
       weight: 0.35,
       rawScore: coldRaw,
       weightedPoints: Math.round(coldRaw * 0.35),
-      explanation: `${input.tempC}°C forecast low; risk rises sharply below 8°C.`,
+      explanation: `${input.tempC}°C low temperature increases overnight risk below 8°C.`,
     },
     {
-      name: 'Shelter & volunteer deficit',
+      name: 'Shelter & team capacity gap',
       weight: 0.3,
       rawScore: shelterGapRaw,
       weightedPoints: Math.round(shelterGapRaw * 0.3),
-      explanation: `${input.openReports} open reports vs. ${input.shelterCapacity} shelter slots and ${input.activeVolunteers} active volunteers.`,
+      explanation: `${input.openReports} open cases against ${input.shelterCapacity} shelter spots.`,
     },
     {
-      name: 'Unresolved sighting density',
+      name: 'Recent sighting density',
       weight: 0.2,
       rawScore: sightingRaw,
       weightedPoints: Math.round(sightingRaw * 0.2),
-      explanation: `${input.recentSightings} community sightings logged in the last 48 hours.`,
+      explanation: `${input.recentSightings} community sightings recorded recently.`,
     },
     {
-      name: 'Wind chill acceleration',
+      name: 'Wind chill',
       weight: 0.15,
       rawScore: windRaw,
       weightedPoints: Math.round(windRaw * 0.15),
-      explanation: `${input.windKph} km/h wind speed across open corridors.`,
+      explanation: `${input.windKph} km/h wind across exposed lanes.`,
     },
   ]
 
@@ -176,9 +178,8 @@ export function calculateNeighbourhoodRisk(input: {
 }
 
 /**
- * Local heuristic placeholder for Amazon Bedrock species suggestions.
- * Clearly labelled as simulated (`source: 'local_heuristic'`) and always
- * requires explicit human confirmation before submission.
+ * Simple local keyword suggestion used when no visual classification service
+ * is attached. Always requires explicit human confirmation.
  */
 export function suggestSpeciesLocally(
   fileName: string,
@@ -191,7 +192,7 @@ export function suggestSpeciesLocally(
       species: 'cat',
       confidence: 0.76,
       source: 'local_heuristic',
-      rationale: 'Matched text/filename hint for cat or warm-engine shelter context. Please confirm visually.',
+      rationale: 'Matched description cues for a cat or kitten. Please confirm visually.',
     }
   }
   if (/\b(cow|calf|cattle|bovine|bull)\b/.test(haystack)) {
@@ -199,7 +200,7 @@ export function suggestSpeciesLocally(
       species: 'cow',
       confidence: 0.81,
       source: 'local_heuristic',
-      rationale: 'Matched text/filename hint for cattle/calf. Please confirm visually.',
+      rationale: 'Matched description cues for cattle or a calf. Please confirm visually.',
     }
   }
   if (/\b(bird|pigeon|crow|sparrow|wing|beak|owl|kite)\b/.test(haystack)) {
@@ -207,7 +208,15 @@ export function suggestSpeciesLocally(
       species: 'bird',
       confidence: 0.74,
       source: 'local_heuristic',
-      rationale: 'Matched text/filename hint for grounded bird. Please confirm visually.',
+      rationale: 'Matched description cues for a bird. Please confirm visually.',
+    }
+  }
+  if (/\b(monkey|deer|fox|jackal|nilgai|squirrel|wild|wildlife)\b/.test(haystack)) {
+    return {
+      species: 'wildlife',
+      confidence: 0.7,
+      source: 'local_heuristic',
+      rationale: 'Matched description cues for wildlife. Please confirm visually.',
     }
   }
   if (/\b(dog|pup|puppy|canine|hound|stray|bark)\b/.test(haystack)) {
@@ -215,14 +224,14 @@ export function suggestSpeciesLocally(
       species: 'dog',
       confidence: 0.82,
       source: 'local_heuristic',
-      rationale: 'Matched text/filename hint for dog/puppy. Please confirm visually.',
+      rationale: 'Matched description cues for a dog or puppy. Please confirm visually.',
     }
   }
 
   return {
-    species: 'dog',
-    confidence: 0.41,
+    species: 'other',
+    confidence: 0.35,
     source: 'local_heuristic',
-    rationale: 'No visual model connected (Amazon Bedrock pending). Default low-confidence suggestion — human confirmation required.',
+    rationale: 'Please select the animal type you see directly.',
   }
 }

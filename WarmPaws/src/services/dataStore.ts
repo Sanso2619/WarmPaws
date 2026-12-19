@@ -4,40 +4,54 @@ import {
   BASE_NEIGHBOURHOODS,
   INITIAL_HAZARDS,
   INITIAL_REPORTS,
+  INITIAL_SHELTER_RESOURCES,
   INITIAL_SIGHTINGS,
+  INITIAL_STATIONS,
   INITIAL_VOLUNTEERS,
 } from '@/services/mockData'
 import { calculateNeighbourhoodRisk, calculateUrgency } from '@/services/riskEngine'
-import type {
-  AnimalCondition,
-  AnimalSighting,
-  CommunityHazard,
-  Coordinates,
-  HazardKind,
-  HazardSeverity,
-  NeighbourhoodRisk,
-  ReportStatus,
-  RescueReport,
-  ResourceItem,
-  Species,
-  SpeciesSuggestion,
-  VolunteerProfile,
+import {
+  STATUS_LABELS,
+  type AnimalCondition,
+  type AnimalSighting,
+  type CommunityHazard,
+  type Coordinates,
+  type FeedingStation,
+  type HazardKind,
+  type HazardSeverity,
+  type NeighbourhoodRisk,
+  type ReportStatus,
+  type RescueReport,
+  type ShelterResourceItem,
+  type Species,
+  type SpeciesSuggestion,
+  type StationKind,
+  type VolunteerProfile,
 } from '@/services/types'
 
-const STORAGE_KEY = 'demo-store-v1'
+const STORAGE_KEY = 'warmpaws-state-v3'
+
+function buildCaseId(existingRealCount: number): string {
+  const numericSuffix = 2100 + existingRealCount + 1
+  const tag = Math.random().toString(36).slice(2, 4).toUpperCase()
+  return `WP-${numericSuffix}${tag}`
+}
 
 interface PersistedSlice {
   reports: RescueReport[]
   volunteers: VolunteerProfile[]
+  shelterResources: ShelterResourceItem[]
   sightings: AnimalSighting[]
   hazards: CommunityHazard[]
-  activeVolunteerId: string
+  stations: FeedingStation[]
+  showSampleData: boolean
 }
 
 export interface CreateReportInput {
   neighbourhood: string
   locationLabel: string
   coordinates: Coordinates
+  reporterLocation?: Coordinates
   species: Species
   speciesConfirmedByHuman: boolean
   speciesSuggestion?: SpeciesSuggestion
@@ -45,8 +59,8 @@ export interface CreateReportInput {
   notes: string
   ambientTempC: number
   windKph: number
+  imageRef?: string
   photoFileName?: string
-  photoPreviewUrl?: string // Memory-only; stripped before localStorage write
   reporterContact?: string
 }
 
@@ -69,41 +83,110 @@ export interface CreateHazardInput {
   description: string
 }
 
+export interface CreateStationInput {
+  name: string
+  kind: StationKind
+  locationLabel: string
+  neighbourhood: string
+  coordinates: Coordinates
+  resourcesAvailable: string
+  unmetNeed?: string
+}
+
 interface WarmPawsStoreValue {
   reports: RescueReport[]
+  realReports: RescueReport[]
+  sampleReports: RescueReport[]
   volunteers: VolunteerProfile[]
-  activeVolunteer: VolunteerProfile
+  shelterResources: ShelterResourceItem[]
   sightings: AnimalSighting[]
+  realSightings: AnimalSighting[]
+  sampleSightings: AnimalSighting[]
   hazards: CommunityHazard[]
+  realHazards: CommunityHazard[]
+  sampleHazards: CommunityHazard[]
+  stations: FeedingStation[]
+  realStations: FeedingStation[]
+  sampleStations: FeedingStation[]
   neighbourhoodRisks: NeighbourhoodRisk[]
-  setActiveVolunteerId: (id: string) => void
+  showSampleData: boolean
+  setShowSampleData: (show: boolean) => void
+  getReportById: (id: string) => RescueReport | undefined
   createReport: (input: CreateReportInput) => RescueReport
-  updateReportStatus: (reportId: string, status: ReportStatus, volunteerId?: string) => void
-  toggleVolunteerAvailability: (volunteerId: string, availability: VolunteerProfile['availability']) => void
-  updateVolunteerResource: (volunteerId: string, item: ResourceItem, qty: number) => void
+  updateReportStatus: (
+    reportId: string,
+    status: ReportStatus,
+    options?: {
+      publicNote?: string
+      shelterName?: string
+      responderName?: string
+      outcomeSummary?: string
+    },
+  ) => void
+  assignResponder: (reportId: string, responderName: string) => void
+  addInternalNote: (reportId: string, author: string, text: string) => void
+  updateShelterResource: (id: ShelterResourceItem['id'], quantity: number) => void
   createSighting: (input: CreateSightingInput) => AnimalSighting
   createHazard: (input: CreateHazardInput) => CommunityHazard
   resolveHazard: (hazardId: string) => void
-  resetDemoData: () => void
+  createStation: (input: CreateStationInput) => FeedingStation
+  markStationServiced: (stationId: string) => void
+  resetSampleData: () => void
+}
+
+function normalizeStatus(status: string): ReportStatus {
+  if (status === 'pending') return 'submitted'
+  if (status === 'sheltered') return 'rescued'
+  if (
+    status === 'submitted' ||
+    status === 'under_review' ||
+    status === 'accepted' ||
+    status === 'en_route' ||
+    status === 'rescued' ||
+    status === 'closed' ||
+    status === 'declined'
+  ) {
+    return status
+  }
+  return 'submitted'
+}
+
+function normalizeReport(raw: RescueReport): RescueReport {
+  const status = normalizeStatus(raw.status)
+  const history = Array.isArray(raw.statusHistory) && raw.statusHistory.length > 0
+    ? raw.statusHistory.map((h) => ({ ...h, status: normalizeStatus(h.status) }))
+    : [{ status, at: raw.createdAt, publicNote: STATUS_LABELS[status] }]
+  return {
+    ...raw,
+    status,
+    statusHistory: history,
+    photoPreviewUrl: undefined,
+  }
 }
 
 function loadInitial(): PersistedSlice {
   const saved = readJson<Partial<PersistedSlice> | null>(STORAGE_KEY, null)
-  if (!saved || !Array.isArray(saved.reports) || !Array.isArray(saved.volunteers)) {
+  if (!saved || !Array.isArray(saved.reports)) {
     return {
       reports: INITIAL_REPORTS,
       volunteers: INITIAL_VOLUNTEERS,
+      shelterResources: INITIAL_SHELTER_RESOURCES,
       sightings: INITIAL_SIGHTINGS,
       hazards: INITIAL_HAZARDS,
-      activeVolunteerId: INITIAL_VOLUNTEERS[0].id,
+      stations: INITIAL_STATIONS,
+      showSampleData: true,
     }
   }
   return {
-    reports: saved.reports,
-    volunteers: saved.volunteers.length > 0 ? saved.volunteers : INITIAL_VOLUNTEERS,
+    reports: saved.reports.map(normalizeReport),
+    volunteers: Array.isArray(saved.volunteers) ? saved.volunteers : INITIAL_VOLUNTEERS,
+    shelterResources: Array.isArray(saved.shelterResources)
+      ? saved.shelterResources
+      : INITIAL_SHELTER_RESOURCES,
     sightings: Array.isArray(saved.sightings) ? saved.sightings : INITIAL_SIGHTINGS,
     hazards: Array.isArray(saved.hazards) ? saved.hazards : INITIAL_HAZARDS,
-    activeVolunteerId: saved.activeVolunteerId ?? INITIAL_VOLUNTEERS[0].id,
+    stations: Array.isArray(saved.stations) ? saved.stations : INITIAL_STATIONS,
+    showSampleData: typeof saved.showSampleData === 'boolean' ? saved.showSampleData : true,
   }
 }
 
@@ -112,8 +195,7 @@ const WarmPawsStoreContext = createContext<WarmPawsStoreValue | null>(null)
 export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<PersistedSlice>(loadInitial)
 
-  // Persist SMALL metadata only — strictly strip in-memory photoPreviewUrl so
-  // photos are never serialized into localStorage.
+  // Save only compact metadata in localStorage. Photos live in IndexedDB (`imageRef`).
   useEffect(() => {
     const metadataOnly: PersistedSlice = {
       ...state,
@@ -125,15 +207,20 @@ export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
     writeJson(STORAGE_KEY, metadataOnly)
   }, [state])
 
-  const activeVolunteer =
-    state.volunteers.find((v) => v.id === state.activeVolunteerId) ?? state.volunteers[0]
+  const realReports = state.reports.filter((r) => !r.isSimulated)
+  const sampleReports = state.reports.filter((r) => r.isSimulated)
+  const realSightings = state.sightings.filter((s) => !s.isSimulated)
+  const sampleSightings = state.sightings.filter((s) => s.isSimulated)
+  const realHazards = state.hazards.filter((h) => !h.isSimulated)
+  const sampleHazards = state.hazards.filter((h) => h.isSimulated)
+  const realStations = state.stations.filter((st) => !st.isSimulated)
+  const sampleStations = state.stations.filter((st) => st.isSimulated)
 
-  // Recompute neighbourhood risk dynamically from current live demo state
   const neighbourhoodRisks: NeighbourhoodRisk[] = BASE_NEIGHBOURHOODS.map((base) => {
     const openReportsForArea = state.reports.filter(
       (r) =>
         r.neighbourhood === base.name &&
-        r.status !== 'sheltered' &&
+        r.status !== 'rescued' &&
         r.status !== 'closed',
     ).length
     const sightingsForArea = state.sightings.filter(
@@ -158,6 +245,11 @@ export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
     })
   }).sort((a, b) => b.overallScore - a.overallScore)
 
+  const getReportById = (id: string): RescueReport | undefined => {
+    const target = id.trim().toUpperCase()
+    return state.reports.find((r) => r.id.toUpperCase() === target)
+  }
+
   const createReport = (input: CreateReportInput): RescueReport => {
     const now = new Date().toISOString()
     const urgency = calculateUrgency({
@@ -167,14 +259,16 @@ export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
       species: input.species,
     })
 
-    const nextNumber = 2042 + state.reports.length
+    const id = buildCaseId(realReports.length)
+
     const report: RescueReport = {
-      id: `WP-${nextNumber}`,
+      id,
       createdAt: now,
       updatedAt: now,
       neighbourhood: input.neighbourhood,
       locationLabel: input.locationLabel,
       coordinates: input.coordinates,
+      reporterLocation: input.reporterLocation,
       species: input.species,
       speciesConfirmedByHuman: input.speciesConfirmedByHuman,
       speciesSuggestion: input.speciesSuggestion,
@@ -182,13 +276,22 @@ export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
       notes: input.notes,
       ambientTempC: input.ambientTempC,
       windKph: input.windKph,
+      imageRef: input.imageRef,
       photoFileName: input.photoFileName,
-      photoPreviewUrl: input.photoPreviewUrl,
       urgency,
-      status: 'pending',
+      status: 'submitted',
+      statusHistory: [
+        {
+          status: 'submitted',
+          at: now,
+          publicNote: 'Report submitted and waiting for shelter review.',
+        },
+      ],
+      internalNotes: [],
       reporterContact: input.reporterContact,
-      syncState: typeof navigator !== 'undefined' && !navigator.onLine ? 'queued_offline' : 'demo_local',
-      isSimulated: true,
+      syncState:
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'queued_offline' : 'demo_local',
+      isSimulated: false,
     }
 
     setState((prev) => ({
@@ -201,63 +304,110 @@ export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
   const updateReportStatus = (
     reportId: string,
     status: ReportStatus,
-    volunteerId?: string,
+    options?: {
+      publicNote?: string
+      shelterName?: string
+      responderName?: string
+      outcomeSummary?: string
+    },
   ) => {
     const now = new Date().toISOString()
     setState((prev) => ({
       ...prev,
       reports: prev.reports.map((report) => {
         if (report.id !== reportId) return report
+        const defaultNote: Record<ReportStatus, string> = {
+          submitted: 'Waiting for shelter review.',
+          under_review: 'Being reviewed by the shelter team.',
+          accepted: 'Accepted by shelter team.',
+          en_route: 'Rescue team is on the way.',
+          rescued: 'Animal has been brought safely into shelter care.',
+          closed: 'Case closed.',
+          declined: 'Unable to take this case; available for another shelter.',
+        }
         return {
           ...report,
           status,
-          assignedVolunteerId:
-            status === 'declined' ? undefined : (volunteerId ?? report.assignedVolunteerId),
           updatedAt: now,
+          assignedShelterName:
+            status === 'declined' || status === 'submitted'
+              ? undefined
+              : (options?.shelterName ?? report.assignedShelterName),
+          assignedResponderName:
+            status === 'declined' || status === 'submitted'
+              ? undefined
+              : (options?.responderName ?? report.assignedResponderName),
+          outcomeSummary: options?.outcomeSummary ?? report.outcomeSummary,
+          statusHistory: [
+            ...report.statusHistory,
+            {
+              status,
+              at: now,
+              publicNote: options?.publicNote?.trim() || defaultNote[status],
+              actorLabel: options?.shelterName,
+            },
+          ],
         }
       }),
     }))
   }
 
-  const toggleVolunteerAvailability = (
-    volunteerId: string,
-    availability: VolunteerProfile['availability'],
-  ) => {
+  const assignResponder = (reportId: string, responderName: string) => {
+    const trimmed = responderName.trim()
     setState((prev) => ({
       ...prev,
-      volunteers: prev.volunteers.map((v) =>
-        v.id === volunteerId ? { ...v, availability } : v,
+      reports: prev.reports.map((report) =>
+        report.id === reportId
+          ? {
+              ...report,
+              assignedResponderName: trimmed || undefined,
+              updatedAt: new Date().toISOString(),
+            }
+          : report,
       ),
     }))
   }
 
-  const updateVolunteerResource = (
-    volunteerId: string,
-    item: ResourceItem,
-    qty: number,
-  ) => {
+  const addInternalNote = (reportId: string, author: string, text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    const now = new Date().toISOString()
     setState((prev) => ({
       ...prev,
-      volunteers: prev.volunteers.map((v) =>
-        v.id === volunteerId
+      reports: prev.reports.map((report) =>
+        report.id === reportId
           ? {
-              ...v,
-              resources: {
-                ...v.resources,
-                [item]: Math.max(0, Math.min(99, qty)),
-              },
+              ...report,
+              internalNotes: [
+                ...(report.internalNotes ?? []),
+                {
+                  id: `note-${Date.now()}`,
+                  at: now,
+                  author,
+                  text: trimmed,
+                },
+              ],
             }
-          : v,
+          : report,
+      ),
+    }))
+  }
+
+  const updateShelterResource = (id: ShelterResourceItem['id'], quantity: number) => {
+    setState((prev) => ({
+      ...prev,
+      shelterResources: prev.shelterResources.map((item) =>
+        item.id === id ? { ...item, quantity: Math.max(0, Math.min(999, quantity)) } : item,
       ),
     }))
   }
 
   const createSighting = (input: CreateSightingInput): AnimalSighting => {
     const sighting: AnimalSighting = {
-      id: `SIG-${304 + state.sightings.length}`,
+      id: `SIG-${400 + realSightings.length + 1}`,
       createdAt: new Date().toISOString(),
       ...input,
-      isSimulated: true,
+      isSimulated: false,
     }
     setState((prev) => ({
       ...prev,
@@ -268,12 +418,12 @@ export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
 
   const createHazard = (input: CreateHazardInput): CommunityHazard => {
     const hazard: CommunityHazard = {
-      id: `HAZ-${405 + state.hazards.length}`,
+      id: `HAZ-${500 + realHazards.length + 1}`,
       createdAt: new Date().toISOString(),
       ...input,
       verifiedReports: 1,
       resolved: false,
-      isSimulated: true,
+      isSimulated: false,
     }
     setState((prev) => ({
       ...prev,
@@ -291,36 +441,76 @@ export function WarmPawsStoreProvider({ children }: { children: ReactNode }) {
     }))
   }
 
-  const setActiveVolunteerId = (id: string) => {
-    setState((prev) => ({ ...prev, activeVolunteerId: id }))
+  const createStation = (input: CreateStationInput): FeedingStation => {
+    const station: FeedingStation = {
+      id: `STN-${600 + realStations.length + 1}`,
+      lastServicedAt: new Date().toISOString(),
+      ...input,
+      isSimulated: false,
+    }
+    setState((prev) => ({
+      ...prev,
+      stations: [station, ...prev.stations],
+    }))
+    return station
   }
 
-  const resetDemoData = () => {
+  const markStationServiced = (stationId: string) => {
+    const now = new Date().toISOString()
+    setState((prev) => ({
+      ...prev,
+      stations: prev.stations.map((s) =>
+        s.id === stationId ? { ...s, lastServicedAt: now, unmetNeed: undefined } : s,
+      ),
+    }))
+  }
+
+  const setShowSampleData = (show: boolean) => {
+    setState((prev) => ({ ...prev, showSampleData: show }))
+  }
+
+  const resetSampleData = () => {
     setState({
       reports: INITIAL_REPORTS,
       volunteers: INITIAL_VOLUNTEERS,
+      shelterResources: INITIAL_SHELTER_RESOURCES,
       sightings: INITIAL_SIGHTINGS,
       hazards: INITIAL_HAZARDS,
-      activeVolunteerId: INITIAL_VOLUNTEERS[0].id,
+      stations: INITIAL_STATIONS,
+      showSampleData: true,
     })
   }
 
   const value: WarmPawsStoreValue = {
     reports: state.reports,
+    realReports,
+    sampleReports,
     volunteers: state.volunteers,
-    activeVolunteer,
+    shelterResources: state.shelterResources,
     sightings: state.sightings,
+    realSightings,
+    sampleSightings,
     hazards: state.hazards,
+    realHazards,
+    sampleHazards,
+    stations: state.stations,
+    realStations,
+    sampleStations,
     neighbourhoodRisks,
-    setActiveVolunteerId,
+    showSampleData: state.showSampleData,
+    setShowSampleData,
+    getReportById,
     createReport,
     updateReportStatus,
-    toggleVolunteerAvailability,
-    updateVolunteerResource,
+    assignResponder,
+    addInternalNote,
+    updateShelterResource,
     createSighting,
     createHazard,
     resolveHazard,
-    resetDemoData,
+    createStation,
+    markStationServiced,
+    resetSampleData,
   }
 
   return createElement(WarmPawsStoreContext.Provider, { value }, children)

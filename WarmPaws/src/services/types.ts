@@ -1,6 +1,7 @@
-export type Species = 'dog' | 'cat' | 'cow' | 'bird' | 'other'
+export type Species = 'dog' | 'cat' | 'cow' | 'bird' | 'wildlife' | 'other'
 
 export type AnimalCondition =
+  | 'moving_normally'
   | 'shivering'
   | 'lethargic'
   | 'wet_coat'
@@ -9,14 +10,16 @@ export type AnimalCondition =
   | 'young_or_senior'
   | 'no_shelter'
   | 'dehydrated'
+  | 'other'
 
 export type UrgencyLevel = 'critical' | 'high' | 'moderate' | 'low'
 
 export type ReportStatus =
-  | 'pending'
+  | 'submitted'
+  | 'under_review'
   | 'accepted'
   | 'en_route'
-  | 'sheltered'
+  | 'rescued'
   | 'closed'
   | 'declined'
 
@@ -28,7 +31,7 @@ export interface Coordinates {
 export interface SpeciesSuggestion {
   species: Species
   confidence: number
-  source: 'local_heuristic' | 'amazon_bedrock'
+  source: 'local_heuristic' | 'remote_model'
   rationale: string
 }
 
@@ -44,6 +47,20 @@ export interface UrgencyBreakdown {
   factors: UrgencyFactor[]
 }
 
+export interface StatusHistoryEntry {
+  status: ReportStatus
+  at: string
+  publicNote?: string
+  actorLabel?: string
+}
+
+export interface ShelterNote {
+  id: string
+  at: string
+  author: string
+  text: string
+}
+
 export interface RescueReport {
   id: string
   createdAt: string
@@ -51,6 +68,7 @@ export interface RescueReport {
   neighbourhood: string
   locationLabel: string
   coordinates: Coordinates
+  reporterLocation?: Coordinates
   species: Species
   speciesConfirmedByHuman: boolean
   speciesSuggestion?: SpeciesSuggestion
@@ -58,11 +76,17 @@ export interface RescueReport {
   notes: string
   ambientTempC: number
   windKph: number
+  imageRef?: string // IndexedDB key locally; object key when connected to remote storage
   photoFileName?: string
-  photoPreviewUrl?: string // In-memory object URL only; never persisted to localStorage
+  photoPreviewUrl?: string // Ephemeral in-memory URL only; never persisted to localStorage
   urgency: UrgencyBreakdown
   status: ReportStatus
+  statusHistory: StatusHistoryEntry[]
   assignedVolunteerId?: string
+  assignedShelterName?: string
+  assignedResponderName?: string
+  internalNotes?: ShelterNote[]
+  outcomeSummary?: string
   reporterContact?: string
   syncState: 'demo_local' | 'queued_offline' | 'synced_aws'
   isSimulated: boolean
@@ -76,6 +100,16 @@ export type ResourceItem =
   | 'carrier'
   | 'thermal_mat'
   | 'dry_food'
+
+export interface ShelterResourceItem {
+  id: ResourceItem | 'temporary_shelters' | 'transport' | 'medical_support'
+  label: string
+  quantity: number
+  target: number
+  unit: string
+  category: 'warmth' | 'nutrition' | 'operations'
+  note?: string
+}
 
 export interface VolunteerProfile {
   id: string
@@ -127,6 +161,21 @@ export interface CommunityHazard {
   isSimulated: boolean
 }
 
+export type StationKind = 'feeding' | 'water' | 'shelter_box'
+
+export interface FeedingStation {
+  id: string
+  name: string
+  kind: StationKind
+  neighbourhood: string
+  locationLabel: string
+  coordinates: Coordinates
+  lastServicedAt: string
+  resourcesAvailable: string
+  unmetNeed?: string
+  isSimulated: boolean
+}
+
 export interface NeighbourhoodRiskFactor {
   name: string
   weight: number // 0 - 1
@@ -168,21 +217,24 @@ export interface AwsServiceStatus {
 
 export const SPECIES_LABELS: Record<Species, string> = {
   dog: 'Dog',
-  cat: 'Cat',
-  cow: 'Cow / Calf',
+  cat: 'Cat / kitten',
+  cow: 'Cattle / livestock',
   bird: 'Bird',
-  other: 'Other animal',
+  wildlife: 'Wildlife',
+  other: 'Other / unsure',
 }
 
 export const CONDITION_LABELS: Record<AnimalCondition, string> = {
+  moving_normally: 'Moving normally',
+  lethargic: 'Weak or unable to stand',
+  injured: 'Injured',
+  wet_coat: 'Wet or exposed to cold',
+  young_or_senior: 'Very young / alone',
   shivering: 'Visible shivering',
-  lethargic: 'Lethargic / unresponsive',
-  wet_coat: 'Wet or iced coat',
-  injured: 'Visible injury or limp',
   under_vehicle: 'Sheltering under vehicle',
-  young_or_senior: 'Puppy / kitten / senior',
   no_shelter: 'Exposed with no shelter',
-  dehydrated: 'Seeking water / weak',
+  dehydrated: 'Unresponsive / dehydrated',
+  other: 'Other / unsure',
 }
 
 export const RESOURCE_LABELS: Record<ResourceItem, string> = {
@@ -191,24 +243,40 @@ export const RESOURCE_LABELS: Record<ResourceItem, string> = {
   warm_water: 'Warm water flasks',
   first_aid_kit: 'First-aid kits',
   carrier: 'Transport carriers',
-  thermal_mat: 'Reflective thermal mats',
-  dry_food: 'High-calorie dry food',
+  thermal_mat: 'Thermal mats',
+  dry_food: 'Dry food',
 }
 
 export const HAZARD_LABELS: Record<HazardKind, string> = {
   engine_bay_zone: 'Vehicle warm-engine zone',
-  black_ice: 'Slippery / icy surface',
+  black_ice: 'Slippery or icy surface',
   open_drain: 'Exposed drain or pit',
   broken_shelter: 'Damaged night shelter',
-  high_speed_road: 'Foggy high-speed crossing',
+  high_speed_road: 'Foggy animal road-crossing',
   standing_water: 'Freezing standing water',
 }
 
+export const STATION_LABELS: Record<StationKind, string> = {
+  feeding: 'Feeding station',
+  water: 'Fresh water point',
+  shelter_box: 'Insulated shelter box',
+}
+
 export const STATUS_LABELS: Record<ReportStatus, string> = {
-  pending: 'Pending match',
-  accepted: 'Accepted',
-  en_route: 'En route',
-  sheltered: 'Sheltered',
+  submitted: 'Submitted',
+  under_review: 'Under review',
+  accepted: 'Accepted by shelter',
+  en_route: 'Rescue in progress',
+  rescued: 'Rescued',
   closed: 'Closed',
   declined: 'Declined',
 }
+
+export const PUBLIC_LIFECYCLE: ReportStatus[] = [
+  'submitted',
+  'under_review',
+  'accepted',
+  'en_route',
+  'rescued',
+  'closed',
+]

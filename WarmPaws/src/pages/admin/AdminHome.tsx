@@ -1,317 +1,315 @@
-import { useState } from 'react'
-import { CloudOff, CloudUpload, CheckCircle2 } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ArrowRight } from 'lucide-react'
+import { DemoDataBanner } from '@/components/common/DemoDataBanner'
 import {
   InteractiveMap,
+  type MapFocusRequest,
   type MapPin,
   type MapRiskCircle,
 } from '@/components/common/InteractiveMap'
 import { UrgencyBadge } from '@/components/common/UrgencyBadge'
-import { getAwsIntegrationStatuses } from '@/services/apiClient'
+import { env } from '@/config/env'
+import { useGeolocation } from '@/hooks/useGeolocation'
 import { useWarmPawsStore } from '@/services/dataStore'
-import { DEMO_CITY_CENTER } from '@/services/mockData'
-import { RESOURCE_LABELS, SPECIES_LABELS } from '@/services/types'
+import { getFreshnessLabel } from '@/services/geo'
+import { SAMPLE_AREA_CENTER } from '@/services/mockData'
+import { RESOURCE_LABELS, SPECIES_LABELS, type Coordinates } from '@/services/types'
 
 export default function AdminHome() {
-  const { reports, volunteers, neighbourhoodRisks } = useWarmPawsStore()
+  const {
+    realReports,
+    sampleReports,
+    realSightings,
+    sampleSightings,
+    realStations,
+    sampleStations,
+    showSampleData,
+    neighbourhoodRisks,
+  } = useWarmPawsStore()
+  const geo = useGeolocation()
+  const focusSeqRef = useRef(0)
+  const [focusRequest, setFocusRequest] = useState<MapFocusRequest | null>(null)
   const [selectedId, setSelectedId] = useState<string>(neighbourhoodRisks[0]?.id ?? '')
-  const awsStatuses = getAwsIntegrationStatuses()
+
+  const flyTo = (center: Coordinates, zoom: number) => {
+    focusSeqRef.current += 1
+    setFocusRequest({ center, zoom, seq: focusSeqRef.current })
+  }
+
+  const handleLocate = () => {
+    if (geo.coords) {
+      flyTo(geo.coords, 11)
+      return
+    }
+    geo.requestLocation((coords) => flyTo(coords, 11))
+  }
 
   const selectedArea =
     neighbourhoodRisks.find((n) => n.id === selectedId) ?? neighbourhoodRisks[0]
 
-  const openReportsCount = reports.filter(
-    (r) => r.status !== 'sheltered' && r.status !== 'closed',
-  ).length
+  const allReports = showSampleData ? [...realReports, ...sampleReports] : realReports
+  const allSightings = showSampleData ? [...realSightings, ...sampleSightings] : realSightings
+  const allStations = showSampleData ? [...realStations, ...sampleStations] : realStations
+
+  const unassignedCases = allReports.filter(
+    (r) => r.status === 'submitted' || r.status === 'under_review',
+  )
+  const stationsNeedingAttention = allStations.filter((st) => Boolean(st.unmetNeed))
   const totalUnmetItems = neighbourhoodRisks.reduce(
     (sum, n) => sum + n.unmetNeeds.reduce((acc, u) => acc + u.deficit, 0),
     0,
   )
 
-  const circles: MapRiskCircle[] = neighbourhoodRisks.map((area) => ({
-    id: area.id,
-    center: area.coordinates,
-    radiusM: area.radiusM,
-    level: area.level,
-    label: area.name,
-    score: area.overallScore,
-  }))
+  const circles: MapRiskCircle[] = showSampleData
+    ? neighbourhoodRisks.map((area) => ({
+        id: area.id,
+        center: area.coordinates,
+        radiusM: area.radiusM,
+        level: area.level,
+        label: area.name,
+        score: area.overallScore,
+        isSimulated: true,
+      }))
+    : []
 
-  const pins: MapPin[] = reports
-    .filter((r) => r.status !== 'closed')
-    .map((r) => ({
+  const pins: MapPin[] = [
+    ...unassignedCases.map((r) => ({
       id: r.id,
       position: r.coordinates,
-      title: `${r.id} · ${SPECIES_LABELS[r.species]}`,
-      subtitle: `${r.neighbourhood} · urgency ${r.urgency.score}`,
-      tone: r.urgency.level === 'critical' ? 'rescue' : 'charcoal',
-    }))
+      title: `${r.id} · Unassigned ${SPECIES_LABELS[r.species]}`,
+      subtitle: `${r.neighbourhood} · priority ${r.urgency.score}`,
+      timestampLabel: getFreshnessLabel(r.createdAt).label,
+      tone: 'rescue' as const,
+      isSimulated: r.isSimulated,
+    })),
+    ...allSightings.map((s) => ({
+      id: s.id,
+      position: s.coordinates,
+      title: `Hotspot sighting: ${s.count} × ${SPECIES_LABELS[s.species]}`,
+      subtitle: s.locationLabel,
+      timestampLabel: getFreshnessLabel(s.createdAt).label,
+      tone: 'ice' as const,
+      isSimulated: s.isSimulated,
+    })),
+  ]
 
   return (
     <div className="space-y-12">
-      <header className="border-b hairline-rule pb-8">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-forest-700">
-          04 · Predict
+      <header className="max-w-3xl border-b hairline-rule pb-8">
+        <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-forest-700">
+          Area Risk &amp; Needs
         </p>
-        <div className="mt-3 flex flex-col justify-between gap-4 md:flex-row md:items-end">
-          <h1 className="font-editorial m-0 text-[clamp(2rem,4vw,3.1rem)] font-normal leading-[1.08] text-charcoal-900">
-            Explainable winter-risk &amp; needs
-          </h1>
-          <span className="w-fit rounded-full border border-rescue-200 bg-rescue-50 px-3 py-1 text-[11px] font-medium text-rescue-800">
-            Simulated demo data · deterministic formula
-          </span>
-        </div>
+        <h1 className="font-editorial m-0 mt-2 text-[clamp(2.1rem,4vw,3.15rem)] font-normal leading-[1.08] text-charcoal-900">
+          Where winter support matters most
+        </h1>
+        <p className="mb-0 mt-3 text-base leading-relaxed text-charcoal-700">
+          An explainable prioritisation aid combining cold exposure, wind chill, open reports,
+          sighting hotspots, and shelter capacity.
+        </p>
       </header>
 
-      {/* Restrained editorial summary row */}
-      <section className="grid grid-cols-2 gap-8 border-b hairline-rule pb-8 md:grid-cols-4">
+      <DemoDataBanner
+        demoCount={neighbourhoodRisks.length}
+        label="sample risk areas"
+        onViewSampleArea={() => flyTo(SAMPLE_AREA_CENTER, 11)}
+      />
+
+      <section className="grid grid-cols-2 gap-6 border-b hairline-rule pb-8 md:grid-cols-4">
         <div>
           <div className="font-editorial text-4xl font-normal tabular-nums text-rescue-600">
-            {selectedArea?.overallScore ?? 0}
+            {unassignedCases.length}
           </div>
-          <p className="m-0 mt-1 text-xs uppercase tracking-[0.12em] text-charcoal-500">
-            Selected area risk
-          </p>
+          <p className="mb-0 mt-1 text-xs text-charcoal-600">Unassigned rescue cases</p>
+        </div>
+        <div>
+          <div className="font-editorial text-4xl font-normal tabular-nums text-ice-600">
+            {allSightings.length}
+          </div>
+          <p className="mb-0 mt-1 text-xs text-charcoal-600">Recorded sightings</p>
         </div>
         <div>
           <div className="font-editorial text-4xl font-normal tabular-nums text-charcoal-900">
-            {openReportsCount}
+            {stationsNeedingAttention.length}
           </div>
-          <p className="m-0 mt-1 text-xs uppercase tracking-[0.12em] text-charcoal-500">
-            Open rescue cases
-          </p>
+          <p className="mb-0 mt-1 text-xs text-charcoal-600">Stations needing restock</p>
         </div>
         <div>
           <div className="font-editorial text-4xl font-normal tabular-nums text-forest-800">
-            {volunteers.filter((v) => v.availability === 'available').length}
+            {showSampleData ? totalUnmetItems : '—'}
           </div>
-          <p className="m-0 mt-1 text-xs uppercase tracking-[0.12em] text-charcoal-500">
-            Volunteers available
-          </p>
-        </div>
-        <div>
-          <div className="font-editorial text-4xl font-normal tabular-nums text-charcoal-900">
-            {totalUnmetItems}
-          </div>
-          <p className="m-0 mt-1 text-xs uppercase tracking-[0.12em] text-charcoal-500">
-            Unmet supply units
-          </p>
+          <p className="mb-0 mt-1 text-xs text-charcoal-600">Estimated supply shortfall</p>
         </div>
       </section>
 
       {/* Risk Map + Explainable Breakdown */}
       <div className="grid gap-8 lg:grid-cols-12">
-        <div className="lg:col-span-7">
+        <div className="space-y-3 lg:col-span-7">
           <InteractiveMap
-            center={DEMO_CITY_CENTER}
-            zoom={11}
-            heightClass="h-[420px]"
+            initialCenter={geo.coords ?? env.map.defaultCenter}
+            initialZoom={geo.coords ? 11 : env.map.defaultZoom}
+            focusRequest={focusRequest}
+            heightClass="h-[440px]"
             circles={circles}
             pins={pins}
-            caption="Shaded rings show neighbourhood cold-risk priority (orange = critical/high, blue = moderate, green = low)"
+            userLocation={geo.coords}
+            onRequestRecenter={handleLocate}
+            recenterLoading={geo.status === 'loading'}
+            onViewSampleArea={
+              showSampleData ? () => flyTo(SAMPLE_AREA_CENTER, 11) : undefined
+            }
+            showSampleLegend={showSampleData}
+            caption="Orange: unassigned cases · Blue: sighting hotspots"
           />
+          {geo.message && <p className="m-0 text-xs text-charcoal-600">{geo.message}</p>}
         </div>
 
-        {selectedArea && (
-          <section className="rounded-lg border hairline-rule bg-ivory-50 p-6 lg:col-span-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="m-0 text-[10px] font-semibold uppercase tracking-[0.16em] text-charcoal-500">
-                  Factor Breakdown
-                </p>
-                <h2 className="font-editorial m-0 mt-1 text-2xl font-normal text-charcoal-900">
-                  {selectedArea.name}
-                </h2>
-              </div>
-              <UrgencyBadge level={selectedArea.level} score={selectedArea.overallScore} />
-            </div>
-
-            <p className="m-0 mt-3 text-xs text-charcoal-500">
-              {selectedArea.tempC}°C forecast · {selectedArea.windKph} km/h wind ·{' '}
-              {selectedArea.openReports} open reports · {selectedArea.shelterCapacity} shelter slots
-            </p>
-
-            <div className="mt-6 space-y-4">
-              {selectedArea.factors.map((factor) => (
-                <div key={factor.name} className="space-y-1.5">
-                  <div className="flex items-baseline justify-between gap-2 text-xs">
-                    <span className="font-medium text-charcoal-900">
-                      {factor.name}{' '}
-                      <span className="text-charcoal-400">({Math.round(factor.weight * 100)}%)</span>
-                    </span>
-                    <span className="font-mono font-semibold text-forest-800">
-                      +{factor.weightedPoints} pts
-                    </span>
-                  </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-ivory-200">
-                    <div
-                      className="h-full rounded-full bg-forest-800 transition-all duration-300"
-                      style={{ width: `${factor.rawScore}%` }}
-                    />
-                  </div>
-                  <p className="m-0 text-[11px] text-charcoal-500">{factor.explanation}</p>
+        <section className="rounded-2xl border hairline-rule bg-ivory-50 p-6 lg:col-span-5">
+          {showSampleData && selectedArea ? (
+            <>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="m-0 text-xs font-medium text-charcoal-500">Explainable factors</p>
+                  <h2 className="font-editorial m-0 mt-1 text-2xl font-normal text-charcoal-900">
+                    {selectedArea.name}
+                  </h2>
                 </div>
-              ))}
-            </div>
+                <UrgencyBadge level={selectedArea.level} score={selectedArea.overallScore} />
+              </div>
 
-            <p className="m-0 mt-6 border-t hairline-rule pt-3 text-[11px] leading-relaxed text-charcoal-500">
-              Formula source: <code className="text-[10px]">src/services/riskEngine.ts</code>. Pure
-              weighted model with no hidden black-box ML claims. Ready to run on AWS EventBridge +
-              Lambda once deployed.
-            </p>
-          </section>
-        )}
+              <div className="mt-6 space-y-4">
+                {selectedArea.factors.map((factor) => (
+                  <div key={factor.name} className="space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-2 text-xs">
+                      <span className="font-medium text-charcoal-900">
+                        {factor.name}{' '}
+                        <span className="text-charcoal-500">
+                          ({Math.round(factor.weight * 100)}%)
+                        </span>
+                      </span>
+                      <span className="font-mono font-semibold text-forest-800">
+                        +{factor.weightedPoints}
+                      </span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-ivory-200">
+                      <div
+                        className="h-full rounded-full bg-forest-800"
+                        style={{ width: `${factor.rawScore}%` }}
+                      />
+                    </div>
+                    <p className="m-0 text-xs text-charcoal-600">{factor.explanation}</p>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-2 py-8">
+              <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
+                Sample areas hidden
+              </h2>
+              <p className="m-0 text-sm text-charcoal-600">
+                Toggle <strong>Show sample entries</strong> above to view sample neighbourhood risk
+                breakdowns.
+              </p>
+            </div>
+          )}
+
+          <p className="mb-0 mt-6 border-t hairline-rule pt-3 text-xs leading-relaxed text-charcoal-500">
+            Heuristic prioritisation aid only—not a clinically validated veterinary forecast or
+            live weather feed.
+          </p>
+        </section>
       </div>
 
-      {/* Neighbourhood Risk Ranking + Unmet Needs */}
-      <section className="grid gap-10 border-t hairline-rule pt-10 lg:grid-cols-12">
-        <div className="lg:col-span-7">
-          <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
-            Neighbourhood priority ranking
-          </h2>
-          <p className="m-0 mt-1 text-xs text-charcoal-500">
-            Select a row to inspect its exact weighted factor breakdown above.
-          </p>
-
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[480px] border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b hairline-rule text-[10px] uppercase tracking-[0.14em] text-charcoal-500">
-                  <th className="py-2.5 pr-3 font-medium">Neighbourhood</th>
-                  <th className="py-2.5 pr-3 font-medium">Weather</th>
-                  <th className="py-2.5 pr-3 font-medium">Open / Cap.</th>
-                  <th className="py-2.5 font-medium">Score</th>
-                </tr>
-              </thead>
-              <tbody>
-                {neighbourhoodRisks.map((area) => {
-                  const isSelected = area.id === selectedArea?.id
-                  return (
+      {/* Neighbourhood ranking + Unmet needs */}
+      {showSampleData && (
+        <section className="grid gap-10 border-t hairline-rule pt-10 lg:grid-cols-12">
+          <div className="min-w-0 lg:col-span-7">
+            <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
+              Priority areas
+            </h2>
+            <div className="mt-4 overflow-x-auto rounded-2xl border hairline-rule bg-ivory-50 px-4">
+              <table className="w-full min-w-[460px] border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b hairline-rule text-xs font-medium text-charcoal-500">
+                    <th className="py-3 pr-3">Area</th>
+                    <th className="py-3 pr-3">Estimate</th>
+                    <th className="py-3 pr-3">Open / Cap.</th>
+                    <th className="py-3">Priority</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {neighbourhoodRisks.map((area) => (
                     <tr
                       key={area.id}
-                      onClick={() => setSelectedId(area.id)}
+                      onClick={() => {
+                        setSelectedId(area.id)
+                        flyTo(area.coordinates, 13)
+                      }}
                       className={[
-                        'cursor-pointer border-b hairline-rule transition-colors',
-                        isSelected ? 'bg-forest-100/60' : 'hover:bg-ivory-200/50',
+                        'cursor-pointer border-b hairline-rule text-xs transition-colors last:border-b-0',
+                        area.id === selectedArea?.id
+                          ? 'bg-forest-100/70'
+                          : 'hover:bg-ivory-200/50',
                       ].join(' ')}
                     >
-                      <td className="py-3 pr-3 font-medium text-charcoal-900">{area.name}</td>
-                      <td className="py-3 pr-3 text-charcoal-700">
+                      <td className="py-3.5 pr-3 font-medium text-charcoal-900">{area.name}</td>
+                      <td className="py-3.5 pr-3 text-charcoal-700">
                         {area.tempC}°C · {area.windKph} km/h
                       </td>
-                      <td className="py-3 pr-3 font-mono text-charcoal-700">
+                      <td className="py-3.5 pr-3 font-mono text-charcoal-700">
                         {area.openReports} / {area.shelterCapacity}
                       </td>
-                      <td className="py-3">
+                      <td className="py-3.5">
                         <UrgencyBadge level={area.level} score={area.overallScore} />
                       </td>
                     </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
 
-        <div className="lg:col-span-5">
-          <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
-            Unmet resource needs
-          </h2>
-          <p className="m-0 mt-1 text-xs text-charcoal-500">
-            Estimated supply deficits across priority corridors (simulated demo figures).
-          </p>
-
-          <ul className="m-0 mt-4 list-none divide-y divide-charcoal-900/12 p-0">
-            {neighbourhoodRisks.flatMap((area) =>
-              area.unmetNeeds.map((need) => (
-                <li
-                  key={`${area.id}-${need.item}`}
-                  className="flex items-center justify-between gap-3 py-3 text-xs"
-                >
-                  <div>
-                    <div className="font-medium text-charcoal-900">
-                      {RESOURCE_LABELS[need.item]}
-                    </div>
-                    <div className="text-charcoal-500">{area.name}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-charcoal-900">
-                      −{need.deficit}
-                    </span>
-                    <UrgencyBadge level={need.priority} />
-                  </div>
-                </li>
-              )),
-            )}
-          </ul>
-        </div>
-      </section>
-
-      {/* Honest AWS Integration Status Table */}
-      <section className="border-t hairline-rule pt-10">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div>
-            <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
-              AWS integration status
-            </h2>
-            <p className="m-0 mt-1 text-xs text-charcoal-500">
-              Honest runtime audit. Services are never marked connected unless actually configured.
-            </p>
-          </div>
-          <span className="text-[11px] font-medium text-charcoal-500">
-            See <code>docs/AWS_SETUP.md</code> for provisioning steps
-          </span>
-        </div>
-
-        <div className="mt-5 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {awsStatuses.map((item) => {
-            const Icon =
-              item.mode === 'configured_unverified'
-                ? CheckCircle2
-                : item.mode === 'adapter_ready'
-                  ? CloudUpload
-                  : CloudOff
-
-            const badgeClass =
-              item.mode === 'configured_unverified'
-                ? 'bg-forest-100 text-forest-800'
-                : item.mode === 'adapter_ready'
-                  ? 'bg-ice-100 text-ice-900'
-                  : 'bg-ivory-200 text-charcoal-600'
-
-            const badgeLabel =
-              item.mode === 'configured_unverified'
-                ? 'Configured (unverified)'
-                : item.mode === 'adapter_ready'
-                  ? 'Adapter ready'
-                  : 'Not connected'
-
-            return (
-              <article
-                key={item.id}
-                className="flex flex-col rounded-lg border hairline-rule bg-ivory-50 p-4"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Icon className="h-4 w-4 text-charcoal-500" aria-hidden="true" />
-                    <h3 className="m-0 text-sm font-semibold text-charcoal-900">{item.service}</h3>
-                  </div>
-                </div>
-                <span className={`mt-2 w-fit rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] ${badgeClass}`}>
-                  {badgeLabel}
-                </span>
-                <p className="m-0 mt-2.5 flex-1 text-xs leading-relaxed text-charcoal-700">
-                  {item.detail}
-                </p>
-                {item.envHint && (
-                  <p className="m-0 mt-2 font-mono text-[10px] text-charcoal-500">
-                    Env: {item.envHint}
-                  </p>
+          <div className="min-w-0 space-y-6 lg:col-span-5">
+            <div>
+              <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
+                Unmet supply needs
+              </h2>
+              <ul className="m-0 mt-4 list-none divide-y divide-charcoal-900/12 p-0">
+                {neighbourhoodRisks.slice(0, 3).flatMap((area) =>
+                  area.unmetNeeds.map((need) => (
+                    <li
+                      key={`${area.id}-${need.item}`}
+                      className="flex items-center justify-between gap-3 py-3 text-sm"
+                    >
+                      <div>
+                        <div className="font-medium text-charcoal-900">
+                          {RESOURCE_LABELS[need.item]}
+                        </div>
+                        <div className="text-xs text-charcoal-500">{area.name}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold">−{need.deficit}</span>
+                        <UrgencyBadge level={need.priority} />
+                      </div>
+                    </li>
+                  )),
                 )}
-              </article>
-            )
-          })}
-        </div>
-      </section>
+              </ul>
+            </div>
+
+            {unassignedCases.length > 0 && (
+              <Link
+                to="/shelter"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-forest-800 no-underline hover:text-rescue-600 hover:underline"
+              >
+                Review {unassignedCases.length} unassigned case(s) in queue
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   )
 }

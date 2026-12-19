@@ -1,276 +1,322 @@
-import { useState, type FormEvent } from 'react'
-import { AlertTriangle, CheckCircle2, Eye, Shield } from 'lucide-react'
-import { InteractiveMap, type MapPin } from '@/components/common/InteractiveMap'
+import { useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { AlertTriangle, ArrowRight, CheckCircle2, Droplets, Eye, MapPin } from 'lucide-react'
+import { DemoDataBanner } from '@/components/common/DemoDataBanner'
+import {
+  InteractiveMap,
+  type MapFocusRequest,
+  type MapPin as MapPinData,
+} from '@/components/common/InteractiveMap'
+import { env } from '@/config/env'
+import { useGeolocation } from '@/hooks/useGeolocation'
 import { useWarmPawsStore } from '@/services/dataStore'
-import { timeAgo } from '@/services/geo'
-import { DEMO_CITY_CENTER } from '@/services/mockData'
+import { formatClockTime, formatCoords, getFreshnessLabel } from '@/services/geo'
+import { SAMPLE_AREA_CENTER } from '@/services/mockData'
 import {
   HAZARD_LABELS,
   SPECIES_LABELS,
+  STATION_LABELS,
   type Coordinates,
   type HazardKind,
   type HazardSeverity,
   type Species,
+  type StationKind,
 } from '@/services/types'
 
-const VEHICLE_CHECKS = [
-  {
-    id: 'tap',
-    title: 'Tap firmly on the hood three times',
-    detail: 'Startles resting kittens or small animals tucked near the warm radiator without harming them.',
-  },
-  {
-    id: 'wheels',
-    title: 'Check inside front and rear wheel arches',
-    detail: 'Animals frequently perch directly on top of warm tyres after overnight drives.',
-  },
-  {
-    id: 'under',
-    title: 'Glance beneath the engine bay & exhaust',
-    detail: 'Use your phone torch before sunrise or inside dimly lit parking bays.',
-  },
-  {
-    id: 'pause',
-    title: 'Pause 15 seconds & honk lightly before ignition',
-    detail: 'Give waking animals time to exit safely before the engine spins up.',
-  },
-]
-
-const NEIGHBOURHOODS = [
-  'Lodhi Colony',
-  'Okhla Industrial Area',
-  'Sarai Kale Khan',
-  'Hauz Khas Village',
-  'Rohini Sector 7',
-  'Connaught Place',
-]
-
 export default function ProtectHome() {
-  const { sightings, hazards, createSighting, createHazard, resolveHazard } = useWarmPawsStore()
-  const [checkedIds, setCheckedIds] = useState<string[]>([])
-  const [formTab, setFormTab] = useState<'sighting' | 'hazard'>('sighting')
-  const [pinCoords, setPinCoords] = useState<Coordinates>({
-    lat: DEMO_CITY_CENTER.lat + 0.006,
-    lng: DEMO_CITY_CENTER.lng - 0.004,
-  })
-  const [neighbourhood, setNeighbourhood] = useState(NEIGHBOURHOODS[0])
+  const {
+    realSightings,
+    sampleSightings,
+    realHazards,
+    sampleHazards,
+    realStations,
+    sampleStations,
+    showSampleData,
+    createSighting,
+    createHazard,
+    resolveHazard,
+    createStation,
+    markStationServiced,
+  } = useWarmPawsStore()
+  const geo = useGeolocation()
+  const focusSeqRef = useRef(0)
+  const [focusRequest, setFocusRequest] = useState<MapFocusRequest | null>(null)
+
+  const [activeTab, setActiveTab] = useState<'sightings' | 'hazards' | 'stations'>('sightings')
+  const [speciesFilter, setSpeciesFilter] = useState<'all' | Species>('all')
+  const [formTab, setFormTab] = useState<'sighting' | 'hazard' | 'station'>('sighting')
+
+  const [pinCoords, setPinCoords] = useState<Coordinates | null>(null)
+  const [pinError, setPinError] = useState<string | null>(null)
+  const [locality, setLocality] = useState('')
   const [locationLabel, setLocationLabel] = useState('')
   const [feedback, setFeedback] = useState<string | null>(null)
 
-  // Sighting state
+  // Sighting form
   const [sigSpecies, setSigSpecies] = useState<Species>('dog')
   const [sigCount, setSigCount] = useState(1)
   const [sigSummary, setSigSummary] = useState('')
   const [shelterNearby, setShelterNearby] = useState(false)
 
-  // Hazard state
-  const [hazKind, setHazKind] = useState<HazardKind>('engine_bay_zone')
+  // Hazard form
+  const [hazKind, setHazKind] = useState<HazardKind>('high_speed_road')
   const [hazSeverity, setHazSeverity] = useState<HazardSeverity>('high')
   const [hazDesc, setHazDesc] = useState('')
 
-  const toggleCheck = (id: string) => {
-    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  // Station form
+  const [stationName, setStationName] = useState('')
+  const [stationKind, setStationKind] = useState<StationKind>('feeding')
+  const [stationResources, setStationResources] = useState('')
+  const [stationNeed, setStationNeed] = useState('')
+
+  const flyTo = (center: Coordinates, zoom: number) => {
+    focusSeqRef.current += 1
+    setFocusRequest({ center, zoom, seq: focusSeqRef.current })
   }
 
-  const allChecked = checkedIds.length === VEHICLE_CHECKS.length
-
-  const handleSightingSubmit = (e: FormEvent) => {
-    e.preventDefault()
-    createSighting({
-      species: sigSpecies,
-      count: sigCount,
-      neighbourhood,
-      locationLabel: locationLabel.trim() || `${neighbourhood} (map pin)`,
-      coordinates: pinCoords,
-      summary: sigSummary.trim() || 'Observed outdoors during winter conditions.',
-      shelterNearby,
-    })
-    setLocationLabel('')
-    setSigSummary('')
-    setFeedback('Community sighting logged in demo mode. It now contributes to neighbourhood risk counts.')
+  const handleLocate = () => {
+    if (geo.coords) {
+      flyTo(geo.coords, 13)
+      return
+    }
+    geo.requestLocation((coords) => flyTo(coords, 13))
   }
 
-  const handleHazardSubmit = (e: FormEvent) => {
-    e.preventDefault()
-    createHazard({
-      kind: hazKind,
-      severity: hazSeverity,
-      neighbourhood,
-      locationLabel: locationLabel.trim() || `${neighbourhood} (map pin)`,
-      coordinates: pinCoords,
-      description: hazDesc.trim() || HAZARD_LABELS[hazKind],
-    })
-    setLocationLabel('')
-    setHazDesc('')
-    setFeedback('Community hazard recorded in demo mode and shown on the protection map.')
-  }
+  const allSightings = showSampleData ? [...realSightings, ...sampleSightings] : realSightings
+  const filteredSightings =
+    speciesFilter === 'all'
+      ? allSightings
+      : allSightings.filter((s) => s.species === speciesFilter)
+  const allHazards = showSampleData ? [...realHazards, ...sampleHazards] : realHazards
+  const allStations = showSampleData ? [...realStations, ...sampleStations] : realStations
 
-  const pins: MapPin[] = [
-    ...hazards
+  const pins: MapPinData[] = [
+    ...allHazards
       .filter((h) => !h.resolved)
       .map((h) => ({
         id: h.id,
         position: h.coordinates,
         title: `Hazard: ${HAZARD_LABELS[h.kind]}`,
         subtitle: `${h.locationLabel} (${h.severity})`,
+        timestampLabel: getFreshnessLabel(h.createdAt).label,
         tone: 'rescue' as const,
+        isSimulated: h.isSimulated,
       })),
-    ...sightings.map((s) => ({
+    ...filteredSightings.map((s) => ({
       id: s.id,
       position: s.coordinates,
-      title: `Sighting: ${s.count} ${SPECIES_LABELS[s.species]}`,
+      title: `Sighting: ${s.count} × ${SPECIES_LABELS[s.species]}`,
       subtitle: s.locationLabel,
+      timestampLabel: getFreshnessLabel(s.createdAt).label,
       tone: 'ice' as const,
+      isSimulated: s.isSimulated,
+    })),
+    ...allStations.map((st) => ({
+      id: st.id,
+      position: st.coordinates,
+      title: `${STATION_LABELS[st.kind]}: ${st.name}`,
+      subtitle: st.resourcesAvailable,
+      timestampLabel: `Serviced ${getFreshnessLabel(st.lastServicedAt).label.toLowerCase()}`,
+      tone: 'forest' as const,
+      isSimulated: st.isSimulated,
     })),
   ]
 
+  const requirePin = (): Coordinates | null => {
+    if (!pinCoords) {
+      setPinError('Click on the map first to mark the spot.')
+      return null
+    }
+    setPinError(null)
+    return pinCoords
+  }
+
+  const handleSightingSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    const coords = requirePin()
+    if (!coords) return
+    createSighting({
+      species: sigSpecies,
+      count: sigCount,
+      neighbourhood: locality.trim() || 'Community area',
+      locationLabel: locationLabel.trim() || formatCoords(coords),
+      coordinates: coords,
+      summary: sigSummary.trim() || 'Observed outdoors during winter.',
+      shelterNearby,
+    })
+    setLocationLabel('')
+    setSigSummary('')
+    setActiveTab('sightings')
+    setFeedback('Sighting added. Note: past sightings do not confirm current live presence.')
+  }
+
+  const handleHazardSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    const coords = requirePin()
+    if (!coords) return
+    createHazard({
+      kind: hazKind,
+      severity: hazSeverity,
+      neighbourhood: locality.trim() || 'Community area',
+      locationLabel: locationLabel.trim() || formatCoords(coords),
+      coordinates: coords,
+      description: hazDesc.trim() || HAZARD_LABELS[hazKind],
+    })
+    setLocationLabel('')
+    setHazDesc('')
+    setActiveTab('hazards')
+    setFeedback('Road or safety hazard logged on the community map.')
+  }
+
+  const handleStationSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    const coords = requirePin()
+    if (!coords) return
+    createStation({
+      name: stationName.trim() || 'Community care point',
+      kind: stationKind,
+      neighbourhood: locality.trim() || 'Community area',
+      locationLabel: locationLabel.trim() || formatCoords(coords),
+      coordinates: coords,
+      resourcesAvailable: stationResources.trim() || 'Water bowls and dry mat',
+      unmetNeed: stationNeed.trim() || undefined,
+    })
+    setStationName('')
+    setLocationLabel('')
+    setStationResources('')
+    setStationNeed('')
+    setActiveTab('stations')
+    setFeedback('Feeding or water station added to the map.')
+  }
+
   return (
     <div className="space-y-12">
-      <header className="border-b hairline-rule pb-8">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-ice-600">
-          03 · Protect
-        </p>
-        <div className="mt-3 flex flex-col justify-between gap-4 md:flex-row md:items-end">
-          <h1 className="font-editorial m-0 text-[clamp(2rem,4vw,3.1rem)] font-normal leading-[1.08] text-charcoal-900">
-            Prevention, sightings &amp; winter hazards
+      <header className="flex flex-col justify-between gap-6 border-b hairline-rule pb-8 md:flex-row md:items-end">
+        <div className="max-w-2xl">
+          <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-ice-600">
+            Community Protection
+          </p>
+          <h1 className="font-editorial m-0 mt-2 text-[clamp(2.2rem,4.2vw,3.4rem)] font-normal leading-[1.07] text-charcoal-900">
+            Explore sightings, hazards &amp; care stations
           </h1>
-          <p className="m-0 max-w-sm text-xs leading-relaxed text-charcoal-500">
-            Small morning habits prevent the most common winter injuries before a rescue call is
-            ever needed.
+          <p className="mb-0 mt-3 text-base leading-relaxed text-charcoal-700">
+            Track recent winter sightings, mark unsafe crossings, and check where community food,
+            water, and shelter boxes need care.
           </p>
         </div>
+
+        <Link
+          to="/safety"
+          className="inline-flex w-fit items-center gap-1.5 text-sm font-semibold text-forest-800 no-underline hover:text-rescue-600 hover:underline"
+        >
+          Morning vehicle checklist
+          <ArrowRight className="h-4 w-4" aria-hidden="true" />
+        </Link>
       </header>
-
-      {/* Cold-Morning Vehicle Safety Reminder Band */}
-      <section className="rounded-lg border hairline-rule bg-forest-900 p-6 text-ivory-100 md:p-8">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="max-w-xl">
-            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-rescue-200">
-              <Shield className="h-4 w-4" aria-hidden="true" />
-              Vehicle Safety Reminder
-            </div>
-            <h2 className="font-editorial m-0 mt-2 text-2xl font-normal text-ivory-50 md:text-3xl">
-              Before starting your engine on mornings below 10°C
-            </h2>
-          </div>
-          <span
-            className={[
-              'rounded-full px-3 py-1 text-xs font-medium',
-              allChecked
-                ? 'bg-ivory-50 text-forest-900'
-                : 'border border-ivory-100/25 text-ivory-100/80',
-            ].join(' ')}
-          >
-            {allChecked
-              ? 'All 4 checks complete'
-              : `${checkedIds.length} of ${VEHICLE_CHECKS.length} checked`}
-          </span>
-        </div>
-
-        <div className="mt-6 grid gap-3 sm:grid-cols-2">
-          {VEHICLE_CHECKS.map((step) => {
-            const done = checkedIds.includes(step.id)
-            return (
-              <button
-                key={step.id}
-                type="button"
-                onClick={() => toggleCheck(step.id)}
-                aria-pressed={done}
-                className={[
-                  'flex cursor-pointer items-start gap-3 rounded-lg border p-4 text-left transition-colors',
-                  done
-                    ? 'border-ivory-100/45 bg-forest-700/80'
-                    : 'border-ivory-100/15 bg-forest-950/35 hover:bg-forest-800/70',
-                ].join(' ')}
-              >
-                <CheckCircle2
-                  className={[
-                    'mt-0.5 h-4 w-4 shrink-0',
-                    done ? 'text-rescue-200' : 'text-ivory-100/40',
-                  ].join(' ')}
-                  aria-hidden="true"
-                />
-                <span>
-                  <span className="block text-sm font-medium text-ivory-50">{step.title}</span>
-                  <span className="mt-1 block text-xs leading-relaxed text-ivory-100/70">
-                    {step.detail}
-                  </span>
-                </span>
-              </button>
-            )
-          })}
-        </div>
-      </section>
 
       {feedback && (
         <div
           role="status"
-          className="flex items-center justify-between gap-3 rounded-lg border border-forest-200 bg-forest-100/70 px-4 py-3 text-xs text-forest-900"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-forest-200 bg-forest-100/80 px-5 py-3.5 text-sm text-forest-900"
         >
-          <span>{feedback}</span>
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-forest-700" aria-hidden="true" />
+            <span>{feedback}</span>
+          </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="cursor-pointer border-0 bg-transparent font-semibold text-forest-800 underline"
+            className="cursor-pointer border-0 bg-transparent text-xs font-semibold text-forest-800 underline"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Map + Sighting/Hazard Logger */}
+      <DemoDataBanner
+        demoCount={sampleSightings.length + sampleHazards.length + sampleStations.length}
+        label="community records"
+        onViewSampleArea={() => flyTo(SAMPLE_AREA_CENTER, 12)}
+      />
+
+      {/* Map & Add Entry Side-by-Side */}
       <div className="grid gap-8 lg:grid-cols-12">
-        <div className="lg:col-span-7">
+        <div className="space-y-3 lg:col-span-7">
           <InteractiveMap
-            center={DEMO_CITY_CENTER}
-            zoom={11}
-            heightClass="h-[440px]"
+            initialCenter={geo.coords ?? env.map.defaultCenter}
+            initialZoom={geo.coords ? 12 : env.map.defaultZoom}
+            focusRequest={focusRequest}
+            heightClass="h-[480px]"
             pins={pins}
+            userLocation={geo.coords}
             selectedPosition={pinCoords}
-            onSelectPosition={setPinCoords}
-            caption="Orange pins: active hazards · Blue pins: sightings · Click map to place new entry"
+            selectedLabel="Location for new entry"
+            onSelectPosition={(c) => {
+              setPinCoords(c)
+              setPinError(null)
+            }}
+            onRequestRecenter={handleLocate}
+            recenterLoading={geo.status === 'loading'}
+            onViewSampleArea={
+              showSampleData ? () => flyTo(SAMPLE_AREA_CENTER, 12) : undefined
+            }
+            showSampleLegend={showSampleData}
+            caption="Blue: sightings · Orange: hazards · Green: stations"
           />
+          {geo.message && <p className="m-0 text-xs text-charcoal-600">{geo.message}</p>}
         </div>
 
-        <section className="rounded-lg border hairline-rule bg-ivory-50 p-6 lg:col-span-5">
-          <div className="mb-5 flex gap-1.5 rounded-full bg-ivory-200 p-1">
-            <button
-              type="button"
-              onClick={() => setFormTab('sighting')}
-              className={[
-                'flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 py-2 text-xs font-semibold transition-colors',
-                formTab === 'sighting'
-                  ? 'bg-forest-800 text-ivory-50'
-                  : 'bg-transparent text-charcoal-700',
-              ].join(' ')}
-            >
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-              Log sighting
-            </button>
-            <button
-              type="button"
-              onClick={() => setFormTab('hazard')}
-              className={[
-                'flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 py-2 text-xs font-semibold transition-colors',
-                formTab === 'hazard'
-                  ? 'bg-rescue-600 text-ivory-50'
-                  : 'bg-transparent text-charcoal-700',
-              ].join(' ')}
-            >
-              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-              Flag hazard
-            </button>
+        <section className="rounded-2xl border hairline-rule bg-ivory-50 p-6 lg:col-span-5">
+          <div className="mb-5 grid grid-cols-3 gap-1 rounded-full bg-ivory-200 p-1">
+            {(
+              [
+                ['sighting', 'Sighting', Eye],
+                ['hazard', 'Hazard', AlertTriangle],
+                ['station', 'Station', Droplets],
+              ] as const
+            ).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFormTab(key)}
+                className={[
+                  'inline-flex min-h-9 cursor-pointer items-center justify-center gap-1 rounded-full border-0 px-2 text-xs font-semibold transition-colors',
+                  formTab === key
+                    ? 'bg-forest-800 text-ivory-50'
+                    : 'bg-transparent text-charcoal-700',
+                ].join(' ')}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
           </div>
 
-          {formTab === 'sighting' ? (
-            <form onSubmit={handleSightingSubmit} className="space-y-4">
+          <p className="m-0 mb-4 rounded-lg bg-ivory-200/70 px-3 py-2 text-xs text-charcoal-700">
+            {pinCoords ? (
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="h-3.5 w-3.5 text-rescue-600" aria-hidden="true" />
+                Pin set at <strong className="font-mono">{formatCoords(pinCoords)}</strong>
+              </span>
+            ) : (
+              'Click anywhere on the map first to place the spot.'
+            )}
+          </p>
+          {pinError && (
+            <p role="alert" className="m-0 mb-3 text-xs font-medium text-rescue-700">
+              {pinError}
+            </p>
+          )}
+
+          {formTab === 'sighting' && (
+            <form onSubmit={handleSightingSubmit} className="space-y-3.5">
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
-                  Species
+                  Animal type
                   <select
                     value={sigSpecies}
                     onChange={(e) => setSigSpecies(e.target.value as Species)}
-                    className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                    className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                   >
                     {(Object.keys(SPECIES_LABELS) as Species[]).map((sp) => (
                       <option key={sp} value={sp}>
@@ -284,76 +330,69 @@ export default function ProtectHome() {
                   <input
                     type="number"
                     min={1}
-                    max={25}
+                    max={30}
                     value={sigCount}
                     onChange={(e) => setSigCount(Math.max(1, Number(e.target.value)))}
-                    className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                    className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                   />
                 </label>
               </div>
-
               <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
-                Neighbourhood
-                <select
-                  value={neighbourhood}
-                  onChange={(e) => setNeighbourhood(e.target.value)}
-                  className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
-                >
-                  {NEIGHBOURHOODS.map((name) => (
-                    <option key={name} value={name}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
+                Area or neighbourhood
+                <input
+                  type="text"
+                  value={locality}
+                  onChange={(e) => setLocality(e.target.value)}
+                  placeholder="Area name"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                />
               </label>
-
               <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
                 Landmark
                 <input
                   type="text"
                   value={locationLabel}
                   onChange={(e) => setLocationLabel(e.target.value)}
-                  placeholder="Park gate, market arcade, bus stand..."
-                  className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  placeholder="Park entrance, market lane…"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                 />
               </label>
-
               <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
-                Notes
+                Observation note
                 <textarea
                   rows={2}
                   value={sigSummary}
                   onChange={(e) => setSigSummary(e.target.value)}
-                  placeholder="Where they sleep, whether dry cover is nearby..."
-                  className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  placeholder="What did you notice?"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                 />
               </label>
-
-              <label className="flex items-center gap-2 text-xs text-charcoal-700">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-charcoal-700">
                 <input
                   type="checkbox"
                   checked={shelterNearby}
                   onChange={(e) => setShelterNearby(e.target.checked)}
-                  className="accent-forest-800"
+                  className="h-4 w-4 accent-forest-800"
                 />
-                Dry shelter already exists nearby
+                Dry shelter is nearby
               </label>
-
               <button
                 type="submit"
-                className="w-full cursor-pointer rounded-full bg-forest-800 px-4 py-2.5 text-xs font-semibold text-ivory-50 hover:bg-forest-900"
+                className="min-h-11 w-full cursor-pointer rounded-full bg-forest-800 px-4 py-2.5 text-sm font-semibold text-ivory-50 hover:bg-forest-900"
               >
-                Save community sighting
+                Add sighting
               </button>
             </form>
-          ) : (
-            <form onSubmit={handleHazardSubmit} className="space-y-4">
+          )}
+
+          {formTab === 'hazard' && (
+            <form onSubmit={handleHazardSubmit} className="space-y-3.5">
               <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
                 Hazard type
                 <select
                   value={hazKind}
                   onChange={(e) => setHazKind(e.target.value as HazardKind)}
-                  className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                 >
                   {(Object.keys(HAZARD_LABELS) as HazardKind[]).map((kind) => (
                     <option key={kind} value={kind}>
@@ -362,14 +401,13 @@ export default function ProtectHome() {
                   ))}
                 </select>
               </label>
-
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
-                  Severity
+                  Priority
                   <select
                     value={hazSeverity}
                     onChange={(e) => setHazSeverity(e.target.value as HazardSeverity)}
-                    className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                    className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                   >
                     <option value="high">High</option>
                     <option value="medium">Medium</option>
@@ -377,71 +415,227 @@ export default function ProtectHome() {
                   </select>
                 </label>
                 <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
-                  Neighbourhood
-                  <select
-                    value={neighbourhood}
-                    onChange={(e) => setNeighbourhood(e.target.value)}
-                    className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
-                  >
-                    {NEIGHBOURHOODS.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
+                  Area name
+                  <input
+                    type="text"
+                    value={locality}
+                    onChange={(e) => setLocality(e.target.value)}
+                    placeholder="Area"
+                    className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  />
                 </label>
               </div>
-
               <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
                 Landmark
                 <input
                   type="text"
                   value={locationLabel}
                   onChange={(e) => setLocationLabel(e.target.value)}
-                  placeholder="Parking bay, underpass, drain corner..."
-                  className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  placeholder="Road crossing, parking bay…"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                 />
               </label>
-
               <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
-                Hazard description
+                Details
                 <textarea
                   rows={2}
                   value={hazDesc}
                   onChange={(e) => setHazDesc(e.target.value)}
-                  placeholder="Peak risk hours, visibility notes, action needed..."
-                  className="rounded-md border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  placeholder="Peak times or what to watch for…"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
                 />
               </label>
-
               <button
                 type="submit"
-                className="w-full cursor-pointer rounded-full bg-rescue-600 px-4 py-2.5 text-xs font-semibold text-ivory-50 hover:bg-rescue-700"
+                className="min-h-11 w-full cursor-pointer rounded-full bg-rescue-600 px-4 py-2.5 text-sm font-semibold text-ivory-50 hover:bg-rescue-700"
               >
-                Flag community hazard
+                Report hazard
+              </button>
+            </form>
+          )}
+
+          {formTab === 'station' && (
+            <form onSubmit={handleStationSubmit} className="space-y-3.5">
+              <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
+                Station name
+                <input
+                  type="text"
+                  value={stationName}
+                  onChange={(e) => setStationName(e.target.value)}
+                  placeholder="e.g. East Park Water Point"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
+                  Type
+                  <select
+                    value={stationKind}
+                    onChange={(e) => setStationKind(e.target.value as StationKind)}
+                    className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  >
+                    {(Object.keys(STATION_LABELS) as StationKind[]).map((kind) => (
+                      <option key={kind} value={kind}>
+                        {STATION_LABELS[kind]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
+                  Area name
+                  <input
+                    type="text"
+                    value={locality}
+                    onChange={(e) => setLocality(e.target.value)}
+                    placeholder="Area"
+                    className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                  />
+                </label>
+              </div>
+              <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
+                Landmark
+                <input
+                  type="text"
+                  value={locationLabel}
+                  onChange={(e) => setLocationLabel(e.target.value)}
+                  placeholder="Beside gate or shaded wall…"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
+                Supplies currently available
+                <input
+                  type="text"
+                  value={stationResources}
+                  onChange={(e) => setStationResources(e.target.value)}
+                  placeholder="e.g. Clean bowls, dry mats"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs font-medium text-charcoal-700">
+                Unmet need (optional)
+                <input
+                  type="text"
+                  value={stationNeed}
+                  onChange={(e) => setStationNeed(e.target.value)}
+                  placeholder="e.g. Spare wool blanket needed"
+                  className="rounded-lg border hairline-rule bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                />
+              </label>
+              <button
+                type="submit"
+                className="min-h-11 w-full cursor-pointer rounded-full bg-forest-800 px-4 py-2.5 text-sm font-semibold text-ivory-50 hover:bg-forest-900"
+              >
+                Add care station
               </button>
             </form>
           )}
         </section>
       </div>
 
-      {/* Hazards & Sightings Feeds */}
-      <div className="grid gap-10 border-t hairline-rule pt-10 lg:grid-cols-2">
-        <section>
-          <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
-            Community hazards
-          </h2>
-          <ul className="m-0 mt-4 list-none divide-y divide-charcoal-900/12 p-0">
-            {hazards.map((hazard) => (
-              <li key={hazard.id} className="flex items-start justify-between gap-4 py-4">
+      {/* Tabbed Community Lists */}
+      <section className="space-y-6 border-t hairline-rule pt-10">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ['sightings', `Sightings (${filteredSightings.length})`],
+                ['hazards', `Road Hazards (${allHazards.length})`],
+                ['stations', `Feeding & Water (${allStations.length})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={[
+                  'min-h-10 cursor-pointer rounded-full border px-4 py-2 text-sm font-medium transition-colors',
+                  activeTab === key
+                    ? 'border-forest-800 bg-forest-800 text-ivory-50'
+                    : 'border-charcoal-900/15 bg-ivory-50 text-charcoal-700 hover:bg-ivory-200',
+                ].join(' ')}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {activeTab === 'sightings' && (
+            <label className="flex items-center gap-2 text-xs font-medium text-charcoal-600">
+              <span>Filter by animal:</span>
+              <select
+                value={speciesFilter}
+                onChange={(e) => setSpeciesFilter(e.target.value as 'all' | Species)}
+                className="rounded-full border hairline-rule bg-ivory-50 px-3 py-1.5 text-xs text-charcoal-900"
+              >
+                <option value="all">All types</option>
+                {(Object.keys(SPECIES_LABELS) as Species[]).map((sp) => (
+                  <option key={sp} value={sp}>
+                    {SPECIES_LABELS[sp]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+
+        {activeTab === 'sightings' && (
+          <div className="space-y-2">
+            <p className="m-0 text-xs text-charcoal-500">
+              Sightings show when an animal was observed—they do not confirm live presence.
+            </p>
+            {filteredSightings.length === 0 ? (
+              <p className="rounded-xl border hairline-rule bg-ivory-50 p-6 text-sm text-charcoal-600">
+                No sightings match your filter.
+              </p>
+            ) : (
+              <ul className="m-0 list-none divide-y divide-charcoal-900/12 p-0">
+                {filteredSightings.map((sig) => (
+                  <li key={sig.id} className="grid gap-2 py-5 md:grid-cols-12 md:items-baseline">
+                    <div className="md:col-span-3">
+                      <span className="font-editorial text-xl text-charcoal-900">
+                        {sig.count} × {SPECIES_LABELS[sig.species]}
+                      </span>
+                      {sig.isSimulated && (
+                        <span className="ml-2 rounded bg-ivory-200 px-1.5 py-0.5 text-[10px] font-medium text-charcoal-700">
+                          Sample
+                        </span>
+                      )}
+                    </div>
+                    <div className="md:col-span-6">
+                      <p className="m-0 text-sm font-medium text-charcoal-900">
+                        {sig.neighbourhood} — {sig.locationLabel}
+                      </p>
+                      <p className="m-0 mt-0.5 text-sm text-charcoal-600">{sig.summary}</p>
+                    </div>
+                    <div className="text-xs text-charcoal-500 md:col-span-3 md:text-right">
+                      <div>{getFreshnessLabel(sig.createdAt).label}</div>
+                      <div className="mt-0.5">
+                        {sig.shelterNearby ? 'Shelter nearby' : 'No cover noted'}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'hazards' && (
+          <ul className="m-0 list-none divide-y divide-charcoal-900/12 p-0">
+            {allHazards.map((hazard) => (
+              <li
+                key={hazard.id}
+                className="flex flex-col justify-between gap-4 py-5 md:flex-row md:items-center"
+              >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-charcoal-900">
+                    <span className="font-editorial text-xl text-charcoal-900">
                       {HAZARD_LABELS[hazard.kind]}
                     </span>
                     <span
                       className={[
-                        'rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]',
+                        'rounded-full px-2.5 py-0.5 text-xs font-medium capitalize',
                         hazard.resolved
                           ? 'bg-forest-100 text-forest-800'
                           : hazard.severity === 'high'
@@ -449,61 +643,85 @@ export default function ProtectHome() {
                             : 'bg-ice-100 text-ice-900',
                       ].join(' ')}
                     >
-                      {hazard.resolved ? 'Resolved' : hazard.severity}
+                      {hazard.resolved ? 'Resolved' : `${hazard.severity} priority`}
                     </span>
+                    {hazard.isSimulated && (
+                      <span className="rounded bg-ivory-200 px-1.5 py-0.5 text-[10px] font-medium text-charcoal-700">
+                        Sample
+                      </span>
+                    )}
                   </div>
-                  <p className="m-0 text-xs text-charcoal-700">
+                  <p className="m-0 text-sm text-charcoal-700">
                     {hazard.neighbourhood} — {hazard.locationLabel}
                   </p>
-                  <p className="m-0 text-xs text-charcoal-500">{hazard.description}</p>
-                  <p className="m-0 text-[11px] text-charcoal-400">
-                    {hazard.verifiedReports} demo report(s) · {timeAgo(hazard.createdAt)}
+                  <p className="m-0 text-sm text-charcoal-600">{hazard.description}</p>
+                  <p className="m-0 text-xs text-charcoal-500">
+                    {getFreshnessLabel(hazard.createdAt).label} ({formatClockTime(hazard.createdAt)})
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => resolveHazard(hazard.id)}
-                  className="shrink-0 cursor-pointer rounded-full border hairline-rule bg-ivory-50 px-3 py-1 text-[11px] font-medium text-charcoal-700 hover:bg-ivory-200"
+                  className="min-h-9 w-fit shrink-0 cursor-pointer rounded-full border hairline-rule bg-ivory-50 px-4 py-1.5 text-xs font-semibold text-charcoal-800 hover:bg-ivory-200"
                 >
                   {hazard.resolved ? 'Reopen' : 'Mark resolved'}
                 </button>
               </li>
             ))}
           </ul>
-        </section>
+        )}
 
-        <section>
-          <h2 className="font-editorial m-0 text-2xl font-normal text-charcoal-900">
-            Recent animal sightings
-          </h2>
-          <ul className="m-0 mt-4 list-none divide-y divide-charcoal-900/12 p-0">
-            {sightings.map((sig) => (
-              <li key={sig.id} className="space-y-1 py-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-charcoal-900">
-                    {sig.count} × {SPECIES_LABELS[sig.species]}
-                  </span>
-                  <span
-                    className={[
-                      'rounded-full px-2 py-0.5 text-[10px] font-medium',
-                      sig.shelterNearby
-                        ? 'bg-forest-100 text-forest-800'
-                        : 'bg-ivory-200 text-charcoal-700',
-                    ].join(' ')}
-                  >
-                    {sig.shelterNearby ? 'Shelter nearby' : 'Needs cover check'}
-                  </span>
+        {activeTab === 'stations' && (
+          <ul className="m-0 list-none divide-y divide-charcoal-900/12 p-0">
+            {allStations.map((station) => (
+              <li
+                key={station.id}
+                className="flex flex-col justify-between gap-4 py-5 md:flex-row md:items-center"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-editorial text-xl text-charcoal-900">
+                      {station.name}
+                    </span>
+                    <span className="rounded-full bg-forest-100 px-2.5 py-0.5 text-xs font-medium text-forest-800">
+                      {STATION_LABELS[station.kind]}
+                    </span>
+                    {station.isSimulated && (
+                      <span className="rounded bg-ivory-200 px-1.5 py-0.5 text-[10px] font-medium text-charcoal-700">
+                        Sample
+                      </span>
+                    )}
+                  </div>
+                  <p className="m-0 text-sm text-charcoal-700">
+                    {station.neighbourhood} — {station.locationLabel}
+                  </p>
+                  <p className="m-0 text-sm text-charcoal-600">
+                    Available: {station.resourcesAvailable}
+                  </p>
+                  {station.unmetNeed && (
+                    <p className="m-0 text-sm font-medium text-rescue-700">
+                      Needs attention: {station.unmetNeed}
+                    </p>
+                  )}
+                  <p className="m-0 text-xs text-charcoal-500">
+                    Last serviced {getFreshnessLabel(station.lastServicedAt).label.toLowerCase()}
+                  </p>
                 </div>
-                <p className="m-0 text-xs text-charcoal-700">
-                  {sig.neighbourhood} — {sig.locationLabel}
-                </p>
-                <p className="m-0 text-xs text-charcoal-500">{sig.summary}</p>
-                <p className="m-0 text-[11px] text-charcoal-400">{timeAgo(sig.createdAt)}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    markStationServiced(station.id)
+                    setFeedback(`Marked "${station.name}" as freshly serviced.`)
+                  }}
+                  className="min-h-9 w-fit shrink-0 cursor-pointer rounded-full border border-forest-200 bg-forest-100 px-4 py-1.5 text-xs font-semibold text-forest-900 hover:bg-forest-200"
+                >
+                  Mark serviced
+                </button>
               </li>
             ))}
           </ul>
-        </section>
-      </div>
+        )}
+      </section>
     </div>
   )
 }

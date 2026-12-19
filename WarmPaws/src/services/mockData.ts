@@ -2,25 +2,30 @@ import { calculateNeighbourhoodRisk, calculateUrgency } from '@/services/riskEng
 import type {
   AnimalSighting,
   CommunityHazard,
+  FeedingStation,
   NeighbourhoodRisk,
   RescueReport,
+  ShelterResourceItem,
   VolunteerProfile,
 } from '@/services/types'
 
-// All records below are SIMULATED DEMO DATA centered on New Delhi / NCR winter
-// cold-wave conditions for WeMakeDevs × AWS Bharat Builds: Winter Hacks 2026.
-// No real citizens, animals, NGOs, or volunteers are represented.
+// Seeded sample dataset centered on New Delhi / NCR so evaluators can explore
+// populated shelter queues, station logs, and winter-risk views. All sample
+// records carry `isSimulated: true` and are kept separate from user submissions.
 
 function hoursAgoIso(hours: number): string {
   return new Date(Date.now() - hours * 3600 * 1000).toISOString()
 }
 
-export const DEMO_CITY_CENTER = {
+export const SAMPLE_AREA_CENTER = {
   lat: 28.5892,
   lng: 77.2248,
   zoom: 12,
-  label: 'New Delhi (Demo Area)',
+  label: 'New Delhi / NCR',
 } as const
+
+// Alias preserved for any existing imports
+export const DEMO_CITY_CENTER = SAMPLE_AREA_CENTER
 
 export const INITIAL_REPORTS: RescueReport[] = [
   {
@@ -36,20 +41,23 @@ export const INITIAL_REPORTS: RescueReport[] = [
       species: 'dog',
       confidence: 0.82,
       source: 'local_heuristic',
-      rationale: 'Simulated local heuristic — confirmed by reporter.',
+      rationale: 'Confirmed visually by reporter.',
     },
     conditions: ['shivering', 'wet_coat', 'no_shelter'],
     notes: 'Older brown street dog curled beside damp concrete steps after late-night fog drizzle.',
     ambientTempC: 5,
     windKph: 14,
-    photoFileName: undefined,
     urgency: calculateUrgency({
       conditions: ['shivering', 'wet_coat', 'no_shelter'],
       ambientTempC: 5,
       windKph: 14,
       species: 'dog',
     }),
-    status: 'pending',
+    status: 'under_review',
+    statusHistory: [
+      { status: 'submitted', at: hoursAgoIso(0.6), publicNote: 'Report received.' },
+      { status: 'under_review', at: hoursAgoIso(0.4), publicNote: 'Queued for shelter review.' },
+    ],
     syncState: 'demo_local',
     isSimulated: true,
   },
@@ -74,13 +82,33 @@ export const INITIAL_REPORTS: RescueReport[] = [
     }),
     status: 'accepted',
     assignedVolunteerId: 'VOL-102',
+    assignedShelterName: 'Northside Animal Care Collective',
+    assignedResponderName: 'Nandini Rao',
+    statusHistory: [
+      { status: 'submitted', at: hoursAgoIso(1.4), publicNote: 'Report received.' },
+      { status: 'under_review', at: hoursAgoIso(1.25), publicNote: 'Reviewed by intake team.' },
+      {
+        status: 'accepted',
+        at: hoursAgoIso(1.1),
+        publicNote: 'Accepted by shelter team. Preparing transport carrier.',
+        actorLabel: 'Northside Animal Care Collective',
+      },
+    ],
+    internalNotes: [
+      {
+        id: 'note-1',
+        at: hoursAgoIso(1.05),
+        author: 'Intake desk',
+        text: 'Bring thick gloves and a folding carrier—two kittens confirmed.',
+      },
+    ],
     syncState: 'demo_local',
     isSimulated: true,
   },
   {
     id: 'WP-2038',
     createdAt: hoursAgoIso(2.8),
-    updatedAt: hoursAgoIso(2.1),
+    updatedAt: hoursAgoIso(1.9),
     neighbourhood: 'Sarai Kale Khan',
     locationLabel: 'Foot-overbridge north ramp',
     coordinates: { lat: 28.5898, lng: 77.2569 },
@@ -98,6 +126,18 @@ export const INITIAL_REPORTS: RescueReport[] = [
     }),
     status: 'en_route',
     assignedVolunteerId: 'VOL-101',
+    assignedShelterName: 'Northside Animal Care Collective',
+    assignedResponderName: 'Team Van B · Aarav Mehta',
+    statusHistory: [
+      { status: 'submitted', at: hoursAgoIso(2.8), publicNote: 'Report received.' },
+      { status: 'accepted', at: hoursAgoIso(2.5), publicNote: 'Prioritised for urgent dispatch.' },
+      {
+        status: 'en_route',
+        at: hoursAgoIso(1.9),
+        publicNote: 'Rescue team is on the way with blankets and a stretcher board.',
+        actorLabel: 'Northside Animal Care Collective',
+      },
+    ],
     syncState: 'demo_local',
     isSimulated: true,
   },
@@ -120,8 +160,22 @@ export const INITIAL_REPORTS: RescueReport[] = [
       windKph: 8,
       species: 'bird',
     }),
-    status: 'sheltered',
+    status: 'rescued',
     assignedVolunteerId: 'VOL-103',
+    assignedShelterName: 'Northside Animal Care Collective',
+    assignedResponderName: 'Kabir Sen',
+    outcomeSummary: 'Brought safely indoors in a warm ventilated enclosure for observation.',
+    statusHistory: [
+      { status: 'submitted', at: hoursAgoIso(5.2), publicNote: 'Report received.' },
+      { status: 'accepted', at: hoursAgoIso(4.8), publicNote: 'Accepted by shelter team.' },
+      { status: 'en_route', at: hoursAgoIso(4.2), publicNote: 'Responder en route.' },
+      {
+        status: 'rescued',
+        at: hoursAgoIso(3.4),
+        publicNote: 'Animal brought safely to shelter.',
+        actorLabel: 'Northside Animal Care Collective',
+      },
+    ],
     syncState: 'demo_local',
     isSimulated: true,
   },
@@ -130,54 +184,96 @@ export const INITIAL_REPORTS: RescueReport[] = [
 export const INITIAL_VOLUNTEERS: VolunteerProfile[] = [
   {
     id: 'VOL-101',
-    name: 'Aarav Mehta (Demo)',
+    name: 'Aarav Mehta',
     neighbourhood: 'Lodhi Colony',
     coordinates: { lat: 28.589, lng: 77.226 },
     availability: 'available',
     radiusKm: 6,
-    resources: {
-      blankets: 6,
-      insulated_boxes: 2,
-      warm_water: 3,
-      first_aid_kit: 1,
-      thermal_mat: 4,
-    },
+    resources: { blankets: 6, insulated_boxes: 2, warm_water: 3, first_aid_kit: 1, thermal_mat: 4 },
     hasVehicle: true,
     activeCases: 1,
     isSimulated: true,
   },
   {
     id: 'VOL-102',
-    name: 'Nandini Rao (Demo)',
+    name: 'Nandini Rao',
     neighbourhood: 'Okhla Industrial Area',
     coordinates: { lat: 28.541, lng: 77.266 },
     availability: 'available',
     radiusKm: 5,
-    resources: {
-      blankets: 4,
-      carrier: 2,
-      dry_food: 3,
-      warm_water: 2,
-    },
+    resources: { blankets: 4, carrier: 2, dry_food: 3, warm_water: 2 },
     hasVehicle: false,
     activeCases: 1,
     isSimulated: true,
   },
   {
     id: 'VOL-103',
-    name: 'Kabir Sen (Demo)',
+    name: 'Kabir Sen',
     neighbourhood: 'Hauz Khas Village',
     coordinates: { lat: 28.556, lng: 77.201 },
     availability: 'busy',
     radiusKm: 4,
-    resources: {
-      insulated_boxes: 1,
-      first_aid_kit: 2,
-      carrier: 1,
-    },
+    resources: { insulated_boxes: 1, first_aid_kit: 2, carrier: 1 },
     hasVehicle: true,
     activeCases: 1,
     isSimulated: true,
+  },
+]
+
+export const INITIAL_SHELTER_RESOURCES: ShelterResourceItem[] = [
+  {
+    id: 'blankets',
+    label: 'Wool blankets',
+    quantity: 14,
+    target: 28,
+    unit: 'pcs',
+    category: 'warmth',
+    note: 'Clean dry fleece & wool layers for night dispatch.',
+  },
+  {
+    id: 'temporary_shelters',
+    label: 'Temporary shelter boxes',
+    quantity: 5,
+    target: 14,
+    unit: 'units',
+    category: 'warmth',
+    note: 'Weather-wrapped insulated crates ready for street alcoves.',
+  },
+  {
+    id: 'dry_food',
+    label: 'Dry food packs',
+    quantity: 22,
+    target: 30,
+    unit: 'kg',
+    category: 'nutrition',
+    note: 'High-calorie kibble for cold winter evenings.',
+  },
+  {
+    id: 'warm_water',
+    label: 'Water flasks & clean bowls',
+    quantity: 8,
+    target: 15,
+    unit: 'sets',
+    category: 'nutrition',
+    note: 'Insulated flasks for lukewarm water checks.',
+  },
+  {
+    id: 'transport',
+    label: 'Transport vehicles ready',
+    quantity: 2,
+    target: 3,
+    unit: 'vehicles',
+    category: 'operations',
+    note: 'Van A (maintenance), Van B and Hatchback C active.',
+  },
+  {
+    id: 'medical_support',
+    label: 'First-aid & medical kits',
+    quantity: 4,
+    target: 8,
+    unit: 'kits',
+    category: 'operations',
+    note: 'Clean gauze, saline, wraps, and handling gloves.',
   },
 ]
 
@@ -190,7 +286,7 @@ export const INITIAL_SIGHTINGS: AnimalSighting[] = [
     locationLabel: 'Nizamuddin West park railing',
     neighbourhood: 'Lodhi Colony',
     coordinates: { lat: 28.591, lng: 77.243 },
-    summary: 'Three healthy community dogs huddling on cardboard sheets; could use dry straw.',
+    summary: 'Three community dogs huddling on cardboard sheets; could use dry straw.',
     shelterNearby: false,
     isSimulated: true,
   },
@@ -255,7 +351,7 @@ export const INITIAL_HAZARDS: CommunityHazard[] = [
     locationLabel: 'Outer Ring Road fog stretch near Kalkaji',
     neighbourhood: 'Okhla Industrial Area',
     coordinates: { lat: 28.545, lng: 77.255 },
-    description: 'Low visibility (< 40m) before sunrise; dogs cross to warm median grates.',
+    description: 'Low visibility before sunrise; animals cross toward warm median grates.',
     verifiedReports: 4,
     resolved: false,
     isSimulated: true,
@@ -271,6 +367,44 @@ export const INITIAL_HAZARDS: CommunityHazard[] = [
     description: 'Chilled puddle soaking cardboard bedding placed by residents.',
     verifiedReports: 2,
     resolved: false,
+    isSimulated: true,
+  },
+]
+
+export const INITIAL_STATIONS: FeedingStation[] = [
+  {
+    id: 'STN-501',
+    name: 'Khanna Market Rear Shelter Corner',
+    kind: 'shelter_box',
+    neighbourhood: 'Lodhi Colony',
+    locationLabel: 'Behind Block 12 community wall',
+    coordinates: { lat: 28.5865, lng: 77.2232 },
+    lastServicedAt: hoursAgoIso(2.5),
+    resourcesAvailable: '3 dry insulated boxes, fresh straw lining',
+    unmetNeed: 'Needs 2 spare fleece blankets before tonight',
+    isSimulated: true,
+  },
+  {
+    id: 'STN-502',
+    name: 'Okhla Depot Water & Bowl Point',
+    kind: 'water',
+    neighbourhood: 'Okhla Industrial Area',
+    locationLabel: 'South gate shaded alcove',
+    coordinates: { lat: 28.5369, lng: 77.269 },
+    lastServicedAt: hoursAgoIso(7.2),
+    resourcesAvailable: '2 steel bowls, clean drinking water',
+    unmetNeed: 'Dry food refill needed',
+    isSimulated: true,
+  },
+  {
+    id: 'STN-503',
+    name: 'Deer Park West Feeding Stop',
+    kind: 'feeding',
+    neighbourhood: 'Hauz Khas Village',
+    locationLabel: 'Beside north pedestrian bench',
+    coordinates: { lat: 28.5542, lng: 77.196 },
+    lastServicedAt: hoursAgoIso(1.4),
+    resourcesAvailable: 'Dry food replenished, dry mats laid',
     isSimulated: true,
   },
 ]

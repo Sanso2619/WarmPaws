@@ -7,7 +7,9 @@ import {
   hasVerifiedShelterAccess,
   isTokenExpired,
   mapCognitoError,
+  normalizePhoneE164,
   parseCognitoGroups,
+  validateShelterPassword,
 } from '../src/services/cognitoAuth.ts'
 import {
   createShelterApi,
@@ -334,4 +336,89 @@ test('shelterApi validates resource CRUD and area insights responses', async () 
     assert.equal(ins.data.areaRiskSummary.classification, 'insufficient_data')
     assert.equal(ins.data.dataCoverage.isPartial, true)
   }
+})
+
+test('shelter registration helpers validate passwords, normalize E.164 phone numbers, and use ID token for profile APIs', async () => {
+  assert.ok(validateShelterPassword('short1!A'))
+  assert.ok(validateShelterPassword('alllowercase123!'))
+  assert.ok(validateShelterPassword('NoNumberHere!!!'))
+  assert.ok(validateShelterPassword('NoSymbolHere123'))
+  assert.equal(validateShelterPassword('StrongPass123!'), null)
+
+  assert.equal(normalizePhoneE164('+91 98765-43210'), '+919876543210')
+  assert.equal(normalizePhoneE164('9876543210'), undefined)
+  assert.match(mapCognitoError({ code: 'UsernameExistsException' }), /already exists/i)
+  assert.match(mapCognitoError({ code: 'CodeDeliveryFailureException' }), /verification email/i)
+
+  const seenAuthHeaders: string[] = []
+  let forbiddenCalls = 0
+  const api = createShelterApi(
+    createApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: async (url, init) => {
+        const headers = init?.headers as Record<string, string>
+        seenAuthHeaders.push(headers.Authorization)
+        if (String(url).endsWith('/shelter/profile')) {
+          return jsonRes(200, {
+            shelterId: 'shl-0123456789abcdef',
+            organisationCode: 'WP-ABCDEFGHJK',
+            shelterName: 'Hope Paws',
+            contactEmail: 'hope@shelter.org',
+            primaryRegion: 'Not specified',
+            verificationStatus: 'pending',
+            createdAt: '2026-12-20T04:00:00.000Z',
+          })
+        }
+        return jsonRes(201, {
+          shelterId: 'shl-0123456789abcdef',
+          organisationCode: 'WP-ABCDEFGHJK',
+          shelterName: 'Hope Paws',
+          contactEmail: 'hope@shelter.org',
+          contactPhone: '+919876543210',
+          primaryRegion: 'Not specified',
+          verificationStatus: 'pending',
+          createdAt: '2026-12-20T04:00:00.000Z',
+        })
+      },
+    }),
+    {
+      getAccessToken: async () => 'access-jwt',
+      getIdToken: async () => 'id-jwt',
+      onForbidden: () => {
+        forbiddenCalls += 1
+      },
+    },
+  )
+
+  const profileRes = await api.getProfile()
+  assert.equal(profileRes.ok, true)
+  const regRes = await api.registerProfile({
+    shelterName: 'Hope Paws',
+    contactPhone: '+919876543210',
+  })
+  assert.equal(regRes.ok, true)
+  if (regRes.ok) {
+    assert.equal(regRes.data.verificationStatus, 'pending')
+  }
+  assert.deepEqual(seenAuthHeaders, ['Bearer id-jwt', 'Bearer id-jwt'])
+  assert.equal(forbiddenCalls, 0)
+
+  // Verify protected shelter API calls also send the ID token (contains `aud` for API Gateway).
+  const casesApi = createShelterApi(
+    createApiClient({
+      baseUrl: 'https://api.example.com',
+      fetchImpl: async (_url, init) => {
+        const headers = init?.headers as Record<string, string>
+        seenAuthHeaders.push(headers.Authorization)
+        return jsonRes(200, { scope: 'incoming', items: [] })
+      },
+    }),
+    {
+      getAccessToken: async () => 'access-jwt',
+      getIdToken: async () => 'id-jwt',
+    },
+  )
+  const casesRes = await casesApi.listCases({ scope: 'incoming' })
+  assert.equal(casesRes.ok, true)
+  assert.equal(seenAuthHeaders[2], 'Bearer id-jwt')
 })

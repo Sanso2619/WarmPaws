@@ -1,8 +1,19 @@
 import { useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, Eye, EyeOff } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Eye,
+  EyeOff,
+  RefreshCw,
+} from 'lucide-react'
 import { env } from '@/config/env'
+import { formatShelterApiError } from '@/services/shelterApi'
 import { useShelterAuth } from '@/services/shelterAuth'
+
+const PHONE_PATTERN = /^[+\d][\d\s()-]{6,23}$/
 
 function ShelterMark() {
   return (
@@ -118,14 +129,19 @@ function QuietShelterIllustration() {
 export default function ShelterLoginPage() {
   const {
     status,
+    session,
+    pendingProfile,
     isAuthenticated,
     isCognitoConfigured,
     authMessage,
+    shelterApi,
     signIn,
+    refreshPendingProfile,
     completeNewPassword,
     submitMfaCode,
     cancelChallenge,
     clearAuthMessage,
+    signOut,
   } = useShelterAuth()
   const navigate = useNavigate()
 
@@ -138,6 +154,14 @@ export default function ShelterLoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null)
+
+  // Compact profile-completion fields when an email-confirmed user has no DynamoDB record yet.
+  const [missingOrgName, setMissingOrgName] = useState('')
+  const [missingPhone, setMissingPhone] = useState('')
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileNotice, setProfileNotice] = useState<string | null>(null)
+  const [refreshingStatus, setRefreshingStatus] = useState(false)
 
   if (status === 'loading') {
     return (
@@ -152,6 +176,7 @@ export default function ShelterLoginPage() {
   }
 
   const handleOutcome = (outcome: Awaited<ReturnType<typeof signIn>>) => {
+    setUnconfirmedEmail(null)
     if (outcome.status === 'signed_in') {
       navigate('/shelter')
       return
@@ -168,12 +193,23 @@ export default function ShelterLoginPage() {
       setError(null)
       return
     }
+    if (outcome.status === 'email_not_confirmed') {
+      setUnconfirmedEmail(outcome.email)
+      setError(outcome.message)
+      return
+    }
+    if (outcome.status === 'unverified') {
+      setPassword('')
+      setError(null)
+      return
+    }
     setError(outcome.message)
   }
 
   const handleCredentialsSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setError(null)
+    setUnconfirmedEmail(null)
     clearAuthMessage()
     if (!email.trim() || !password) {
       setError('Enter both your email address and password.')
@@ -207,6 +243,43 @@ export default function ShelterLoginPage() {
     handleOutcome(outcome)
   }
 
+  const handleCompleteProfile = async (e: FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setProfileNotice(null)
+    const name = missingOrgName.trim()
+    const phone = missingPhone.trim()
+    if (name.length < 2 || name.length > 120) {
+      setError('Enter your shelter or organisation name (2–120 characters).')
+      return
+    }
+    if (!PHONE_PATTERN.test(phone)) {
+      setError('Enter a valid contact number.')
+      return
+    }
+    setProfileSaving(true)
+    const result = await shelterApi.registerProfile({
+      shelterName: name,
+      contactPhone: phone,
+      ...(session?.email ? { contactEmail: session.email } : {}),
+    })
+    setProfileSaving(false)
+    if (!result.ok) {
+      setError(formatShelterApiError(result))
+      return
+    }
+    setProfileNotice('Your pending shelter profile has been submitted for review.')
+    await refreshPendingProfile()
+  }
+
+  const handleRefreshVerification = async () => {
+    setRefreshingStatus(true)
+    setError(null)
+    setProfileNotice(null)
+    await refreshPendingProfile()
+    setRefreshingStatus(false)
+  }
+
   const handleBackToSignIn = () => {
     cancelChallenge()
     setStep('credentials')
@@ -217,6 +290,7 @@ export default function ShelterLoginPage() {
   }
 
   const displayError = error ?? authMessage
+  const showPendingPanel = status === 'unverified' && session !== null
 
   return (
     <div className="grid min-h-svh w-full bg-ivory-100 text-charcoal-900 lg:grid-cols-12">
@@ -262,190 +336,101 @@ export default function ShelterLoginPage() {
           <p className="m-0 text-xs font-semibold uppercase tracking-[0.16em] text-forest-700">
             Shelter Portal
           </p>
-          <h1 className="font-editorial m-0 mt-2 text-[clamp(2.1rem,4vw,3rem)] font-normal leading-[1.08] text-charcoal-900">
-            {step === 'new_password'
-              ? 'Set your new password'
-              : step === 'mfa'
-                ? 'Verify sign-in code'
-                : 'Sign in to your team'}
-          </h1>
-          <p className="mb-0 mt-2.5 text-sm leading-relaxed text-charcoal-600">
-            {step === 'new_password'
-              ? 'Your invited account uses a temporary password. Choose a permanent password to continue.'
-              : step === 'mfa'
-                ? 'Enter the 6-digit verification code from your authenticator app.'
-                : 'Use your verified shelter email and password to open the rescue queue and case details.'}
-          </p>
 
-          {!isCognitoConfigured && (
-            <div
-              role="status"
-              className="mt-5 rounded-xl border border-ice-200 bg-ice-50 px-4 py-3 text-sm text-ice-900"
-            >
-              {env.cognito.hasInvalidConfig
-                ? 'Cognito authentication settings are invalid. Verify VITE_COGNITO_REGION, VITE_COGNITO_USER_POOL_ID, and VITE_COGNITO_APP_CLIENT_ID.'
-                : 'Shelter authentication is not configured yet. Set VITE_COGNITO_REGION, VITE_COGNITO_USER_POOL_ID, and VITE_COGNITO_APP_CLIENT_ID to connect.'}
-            </div>
-          )}
-
-          {status === 'unverified' && !error && authMessage && (
-            <div
-              role="alert"
-              className="mt-5 border-l-2 border-rescue-600 bg-rescue-50 px-3.5 py-2.5 text-sm font-medium text-rescue-900"
-            >
-              {authMessage}
-            </div>
-          )}
-
-          {step === 'credentials' && (
-            <form onSubmit={handleCredentialsSubmit} noValidate className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="shelter-email"
-                  className="block text-sm font-medium text-charcoal-800"
-                >
-                  Work email
-                </label>
-                <input
-                  id="shelter-email"
-                  type="email"
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value)
-                    if (error) setError(null)
-                  }}
-                  placeholder="coordinator@shelter.org"
-                  className="mt-1.5 min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 px-4 py-3 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
-                />
+          {showPendingPanel ? (
+            <div className="mt-2 space-y-5">
+              <div className="flex items-center gap-2.5 text-forest-800">
+                <Clock className="h-5 w-5" aria-hidden="true" />
+                <span className="text-xs font-semibold uppercase tracking-[0.12em]">
+                  {pendingProfile?.verificationStatus === 'suspended'
+                    ? 'Organisation suspended'
+                    : 'Verification pending'}
+                </span>
               </div>
 
-              <div>
-                <label
-                  htmlFor="shelter-password"
-                  className="block text-sm font-medium text-charcoal-800"
-                >
-                  Password
-                </label>
-                <div className="relative mt-1.5">
-                  <input
-                    id="shelter-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value)
-                      if (error) setError(null)
-                    }}
-                    placeholder="Enter your password"
-                    className="min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 py-3 pl-4 pr-12 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    aria-pressed={showPassword}
-                    className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-charcoal-500 transition-colors hover:bg-ivory-200 hover:text-charcoal-900"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              </div>
+              <h1 className="font-editorial m-0 text-[clamp(2rem,3.6vw,2.75rem)] font-normal leading-[1.1] text-charcoal-900">
+                {pendingProfile?.verificationStatus === 'suspended'
+                  ? 'Access is currently paused'
+                  : 'Your shelter account is awaiting review'}
+              </h1>
 
-              {displayError && status !== 'unverified' && (
-                <p
-                  role="alert"
-                  className="m-0 border-l-2 border-rescue-600 bg-rescue-50 px-3.5 py-2.5 text-sm font-medium text-rescue-900"
-                >
-                  {displayError}
-                </p>
+              <p className="m-0 text-sm leading-relaxed text-charcoal-700">
+                {authMessage ??
+                  'Confirming your email verifies your login, but shelter verification is still required before rescue cases, photos, and resources can be accessed.'}
+              </p>
+
+              {pendingProfile && (
+                <dl className="m-0 space-y-2.5 rounded-xl border hairline-rule bg-ivory-50 p-5 text-sm">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-charcoal-500">Organisation</dt>
+                    <dd className="m-0 text-right font-medium text-charcoal-900">
+                      {pendingProfile.shelterName}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-charcoal-500">Work email</dt>
+                    <dd className="m-0 text-right text-charcoal-800">
+                      {pendingProfile.contactEmail}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-charcoal-500">Status</dt>
+                    <dd className="m-0 rounded-full bg-ivory-200 px-2.5 py-0.5 text-xs font-semibold capitalize text-charcoal-800">
+                      {pendingProfile.verificationStatus}
+                    </dd>
+                  </div>
+                </dl>
               )}
 
-              {error && status === 'unverified' && (
-                <p
-                  role="alert"
-                  className="m-0 border-l-2 border-rescue-600 bg-rescue-50 px-3.5 py-2.5 text-sm font-medium text-rescue-900"
+              {!pendingProfile && shelterApi.isConfigured && (
+                <form
+                  onSubmit={handleCompleteProfile}
+                  className="space-y-3 rounded-xl border hairline-rule bg-ivory-50 p-5"
                 >
-                  {error}
-                </p>
+                  <p className="m-0 text-xs font-medium text-charcoal-700">
+                    Finish submitting your organisation details to appear in our verification queue.
+                  </p>
+                  <label className="block text-xs font-medium text-charcoal-700">
+                    Shelter / organisation name
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={missingOrgName}
+                      onChange={(e) => setMissingOrgName(e.target.value)}
+                      placeholder="e.g. Hope Paws Shelter"
+                      className="mt-1 min-h-10 w-full rounded-lg border border-charcoal-900/20 bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium text-charcoal-700">
+                    Contact number
+                    <input
+                      type="tel"
+                      maxLength={24}
+                      value={missingPhone}
+                      onChange={(e) => setMissingPhone(e.target.value)}
+                      placeholder="+91 98765 43210"
+                      className="mt-1 min-h-10 w-full rounded-lg border border-charcoal-900/20 bg-ivory-100 px-3 py-2 text-sm text-charcoal-900"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={profileSaving}
+                    className="min-h-10 w-full cursor-pointer rounded-full bg-forest-800 px-4 py-2 text-xs font-semibold text-ivory-50 hover:bg-forest-900 disabled:opacity-60"
+                  >
+                    {profileSaving ? 'Submitting profile…' : 'Submit pending profile'}
+                  </button>
+                </form>
               )}
 
-              <button
-                type="submit"
-                disabled={submitting || !isCognitoConfigured}
-                className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 transition-colors hover:bg-forest-900 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {submitting ? 'Signing in…' : 'Sign in to Shelter Portal'}
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </form>
-          )}
-
-          {step === 'new_password' && (
-            <form onSubmit={handleNewPasswordSubmit} noValidate className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="new-shelter-password"
-                  className="block text-sm font-medium text-charcoal-800"
+              {profileNotice && (
+                <p
+                  role="status"
+                  className="m-0 flex items-center gap-2 rounded-lg border border-forest-200 bg-forest-100/80 px-3.5 py-2.5 text-xs font-medium text-forest-900"
                 >
-                  New password
-                </label>
-                <div className="relative mt-1.5">
-                  <input
-                    id="new-shelter-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={newPassword}
-                    onChange={(e) => {
-                      setNewPassword(e.target.value)
-                      if (error) setError(null)
-                    }}
-                    placeholder="At least 12 characters"
-                    className="min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 py-3 pl-4 pr-12 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    aria-pressed={showPassword}
-                    className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-charcoal-500 transition-colors hover:bg-ivory-200 hover:text-charcoal-900"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-                <p className="mb-0 mt-1.5 text-xs text-charcoal-500">
-                  Must include uppercase, lowercase, a number, and a symbol.
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {profileNotice}
                 </p>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="confirm-new-password"
-                  className="block text-sm font-medium text-charcoal-800"
-                >
-                  Confirm new password
-                </label>
-                <input
-                  id="confirm-new-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={confirmNewPassword}
-                  onChange={(e) => {
-                    setConfirmNewPassword(e.target.value)
-                    if (error) setError(null)
-                  }}
-                  placeholder="Re-enter your new password"
-                  className="mt-1.5 min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 px-4 py-3 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
-                />
-              </div>
+              )}
 
               {error && (
                 <p
@@ -456,81 +441,295 @@ export default function ShelterLoginPage() {
                 </p>
               )}
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 transition-colors hover:bg-forest-900 disabled:opacity-60"
-              >
-                {submitting ? 'Updating password…' : 'Save password and continue'}
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleBackToSignIn}
-                className="w-full cursor-pointer border-0 bg-transparent py-2 text-xs font-medium text-charcoal-600 underline hover:text-charcoal-900"
-              >
-                Back to sign in
-              </button>
-            </form>
-          )}
-
-          {step === 'mfa' && (
-            <form onSubmit={handleMfaSubmit} noValidate className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="shelter-mfa-code"
-                  className="block text-sm font-medium text-charcoal-800"
+              <div className="flex flex-wrap gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={refreshingStatus}
+                  onClick={() => void handleRefreshVerification()}
+                  className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-full border hairline-rule bg-ivory-50 px-4 py-2 text-xs font-semibold text-charcoal-800 hover:bg-ivory-200 disabled:opacity-60"
                 >
-                  Authenticator code
-                </label>
-                <input
-                  id="shelter-mfa-code"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  value={mfaCode}
-                  onChange={(e) => {
-                    setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                    if (error) setError(null)
-                  }}
-                  placeholder="000000"
-                  className="mt-1.5 min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 px-4 py-3 font-mono text-base tracking-[0.2em] text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
-                />
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  {refreshingStatus ? 'Checking…' : 'Check verification status'}
+                </button>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="inline-flex min-h-10 cursor-pointer items-center rounded-full border border-charcoal-900/15 bg-transparent px-4 py-2 text-xs font-medium text-charcoal-700 hover:bg-ivory-200"
+                >
+                  Sign out
+                </button>
               </div>
+            </div>
+          ) : (
+            <>
+              <h1 className="font-editorial m-0 mt-2 text-[clamp(2.1rem,4vw,3rem)] font-normal leading-[1.08] text-charcoal-900">
+                {step === 'new_password'
+                  ? 'Set your new password'
+                  : step === 'mfa'
+                    ? 'Verify sign-in code'
+                    : 'Sign in to your shelter account'}
+              </h1>
+              <p className="mb-0 mt-2.5 text-sm leading-relaxed text-charcoal-600">
+                {step === 'new_password'
+                  ? 'Your invited account uses a temporary password. Choose a permanent password to continue.'
+                  : step === 'mfa'
+                    ? 'Enter the 6-digit verification code from your authenticator app.'
+                    : 'Access your rescue queue, manage animal cases and update your shelter resources.'}
+              </p>
 
-              {error && (
-                <p
-                  role="alert"
-                  className="m-0 border-l-2 border-rescue-600 bg-rescue-50 px-3.5 py-2.5 text-sm font-medium text-rescue-900"
+              {!isCognitoConfigured && (
+                <div
+                  role="status"
+                  className="mt-5 rounded-xl border border-ice-200 bg-ice-50 px-4 py-3 text-sm text-ice-900"
                 >
-                  {error}
-                </p>
+                  {env.cognito.hasInvalidConfig
+                    ? 'Cognito authentication settings are invalid. Verify VITE_COGNITO_REGION, VITE_COGNITO_USER_POOL_ID, and VITE_COGNITO_APP_CLIENT_ID.'
+                    : 'Shelter authentication is not configured yet. Set VITE_COGNITO_REGION, VITE_COGNITO_USER_POOL_ID, and VITE_COGNITO_APP_CLIENT_ID to connect.'}
+                </div>
               )}
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 transition-colors hover:bg-forest-900 disabled:opacity-60"
-              >
-                {submitting ? 'Verifying…' : 'Verify and sign in'}
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
+              {step === 'credentials' && (
+                <form onSubmit={handleCredentialsSubmit} noValidate className="mt-6 space-y-4">
+                  <div>
+                    <label
+                      htmlFor="shelter-email"
+                      className="block text-sm font-medium text-charcoal-800"
+                    >
+                      Work email
+                    </label>
+                    <input
+                      id="shelter-email"
+                      type="email"
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value)
+                        if (error) setError(null)
+                      }}
+                      placeholder="coordinator@shelter.org"
+                      className="mt-1.5 min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 px-4 py-3 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
+                    />
+                  </div>
 
-              <button
-                type="button"
-                onClick={handleBackToSignIn}
-                className="w-full cursor-pointer border-0 bg-transparent py-2 text-xs font-medium text-charcoal-600 underline hover:text-charcoal-900"
-              >
-                Back to sign in
-              </button>
-            </form>
+                  <div>
+                    <label
+                      htmlFor="shelter-password"
+                      className="block text-sm font-medium text-charcoal-800"
+                    >
+                      Password
+                    </label>
+                    <div className="relative mt-1.5">
+                      <input
+                        id="shelter-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value)
+                          if (error) setError(null)
+                        }}
+                        placeholder="Enter your password"
+                        className="min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 py-3 pl-4 pr-12 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        aria-pressed={showPassword}
+                        className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-charcoal-500 transition-colors hover:bg-ivory-200 hover:text-charcoal-900"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-4 w-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {displayError && (
+                    <div
+                      role="alert"
+                      className="space-y-2 border-l-2 border-rescue-600 bg-rescue-50 px-3.5 py-2.5 text-sm font-medium text-rescue-900"
+                    >
+                      <p className="m-0">{displayError}</p>
+                      {unconfirmedEmail && (
+                        <Link
+                          to="/shelter/register"
+                          state={{ confirmEmail: unconfirmedEmail }}
+                          className="inline-block text-xs font-semibold text-forest-800 underline"
+                        >
+                          Enter confirmation code or resend email
+                        </Link>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={submitting || !isCognitoConfigured}
+                    className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 transition-colors hover:bg-forest-900 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {submitting ? 'Signing in…' : 'Sign in to Shelter Portal'}
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </form>
+              )}
+
+              {step === 'new_password' && (
+                <form onSubmit={handleNewPasswordSubmit} noValidate className="mt-6 space-y-4">
+                  <div>
+                    <label
+                      htmlFor="new-shelter-password"
+                      className="block text-sm font-medium text-charcoal-800"
+                    >
+                      New password
+                    </label>
+                    <div className="relative mt-1.5">
+                      <input
+                        id="new-shelter-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={(e) => {
+                          setNewPassword(e.target.value)
+                          if (error) setError(null)
+                        }}
+                        placeholder="At least 12 characters"
+                        className="min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 py-3 pl-4 pr-12 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        aria-pressed={showPassword}
+                        className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-charcoal-500 transition-colors hover:bg-ivory-200 hover:text-charcoal-900"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-4 w-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                    <p className="mb-0 mt-1.5 text-xs text-charcoal-500">
+                      Must include uppercase, lowercase, a number, and a symbol.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="confirm-new-password"
+                      className="block text-sm font-medium text-charcoal-800"
+                    >
+                      Confirm new password
+                    </label>
+                    <input
+                      id="confirm-new-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmNewPassword}
+                      onChange={(e) => {
+                        setConfirmNewPassword(e.target.value)
+                        if (error) setError(null)
+                      }}
+                      placeholder="Re-enter your new password"
+                      className="mt-1.5 min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 px-4 py-3 text-sm text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
+                    />
+                  </div>
+
+                  {error && (
+                    <p
+                      role="alert"
+                      className="m-0 border-l-2 border-rescue-600 bg-rescue-50 px-3.5 py-2.5 text-sm font-medium text-rescue-900"
+                    >
+                      {error}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 transition-colors hover:bg-forest-900 disabled:opacity-60"
+                  >
+                    {submitting ? 'Updating password…' : 'Save password and continue'}
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleBackToSignIn}
+                    className="w-full cursor-pointer border-0 bg-transparent py-2 text-xs font-medium text-charcoal-600 underline hover:text-charcoal-900"
+                  >
+                    Back to sign in
+                  </button>
+                </form>
+              )}
+
+              {step === 'mfa' && (
+                <form onSubmit={handleMfaSubmit} noValidate className="mt-6 space-y-4">
+                  <div>
+                    <label
+                      htmlFor="shelter-mfa-code"
+                      className="block text-sm font-medium text-charcoal-800"
+                    >
+                      Authenticator code
+                    </label>
+                    <input
+                      id="shelter-mfa-code"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={mfaCode}
+                      onChange={(e) => {
+                        setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                        if (error) setError(null)
+                      }}
+                      placeholder="000000"
+                      className="mt-1.5 min-h-12 w-full rounded-lg border border-charcoal-900/20 bg-ivory-50 px-4 py-3 font-mono text-base tracking-[0.2em] text-charcoal-900 placeholder:text-charcoal-400 focus:border-forest-800 focus:outline-none focus:ring-2 focus:ring-forest-800/20"
+                    />
+                  </div>
+
+                  {error && (
+                    <p
+                      role="alert"
+                      className="m-0 border-l-2 border-rescue-600 bg-rescue-50 px-3.5 py-2.5 text-sm font-medium text-rescue-900"
+                    >
+                      {error}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-forest-800 px-6 py-3 text-sm font-semibold text-ivory-50 transition-colors hover:bg-forest-900 disabled:opacity-60"
+                  >
+                    {submitting ? 'Verifying…' : 'Verify and sign in'}
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleBackToSignIn}
+                    className="w-full cursor-pointer border-0 bg-transparent py-2 text-xs font-medium text-charcoal-600 underline hover:text-charcoal-900"
+                  >
+                    Back to sign in
+                  </button>
+                </form>
+              )}
+
+              <div className="mt-7 border-t hairline-rule pt-5 text-sm text-charcoal-700">
+                New to WarmPaws?{' '}
+                <Link
+                  to="/shelter/register"
+                  className="font-semibold text-forest-800 no-underline hover:text-rescue-600 hover:underline"
+                >
+                  Create a shelter account
+                </Link>
+              </div>
+            </>
           )}
-
-          <p className="mb-0 mt-7 border-t hairline-rule pt-4 text-xs leading-relaxed text-charcoal-600">
-            Shelter accounts are issued directly by WarmPaws after organisation verification. Self-registration is not available.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-charcoal-500">

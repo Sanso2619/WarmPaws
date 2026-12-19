@@ -467,3 +467,22 @@ export interface SyncShelterAccessResponse {
   action: 'ensured_present' | 'ensured_absent' | 'none'
   message: string
 }
+
+export interface SelfRegisterShelterRequest {
+  shelterName: string
+  contactEmail?: string
+  contactPhone: string
+  primaryRegion?: string
+}
+
+export interface ShelterProfileResponse {
+  shelterId: string
+  organisationCode: string
+  shelterName: string
+  contactEmail: string
+  contactPhone?: string
+  primaryRegion: string
+  verificationStatus: 'pending' | 'verified' | 'suspended'
+  createdAt: string
+  updatedAt?: string
+}

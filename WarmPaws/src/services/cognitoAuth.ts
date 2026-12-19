@@ -69,6 +69,35 @@ export function isTokenExpired(token: string, nowMs = Date.now(), skewSeconds = 
   return claims.exp - skewSeconds <= Math.floor(nowMs / 1000)
 }
 
+export function validateShelterPassword(password: string): string | null {
+  if (password.length < 12) {
+    return 'Password must be at least 12 characters long.'
+  }
+  if (!/[A-Z]/.test(password)) {
+    return 'Password must include at least one uppercase letter.'
+  }
+  if (!/[a-z]/.test(password)) {
+    return 'Password must include at least one lowercase letter.'
+  }
+  if (!/[0-9]/.test(password)) {
+    return 'Password must include at least one number.'
+  }
+  if (!/[^A-Za-z0-9]/.test(password)) {
+    return 'Password must include at least one symbol (e.g. !@#$%).'
+  }
+  return null
+}
+
+/**
+ * Normalizes an international phone number to E.164 format for Cognito's
+ * optional `phone_number` attribute. Returns undefined for local numbers that
+ * lack a leading country code (they are still stored in DynamoDB).
+ */
+export function normalizePhoneE164(raw: string): string | undefined {
+  const cleaned = raw.trim().replace(/[\s()-]+/g, '')
+  return /^\+[1-9]\d{6,14}$/.test(cleaned) ? cleaned : undefined
+}
+
 export function mapCognitoError(error: unknown): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -88,6 +117,12 @@ export function mapCognitoError(error: unknown): string {
       return 'A password reset is required before signing in. Contact your WarmPaws coordinator.'
     case 'InvalidPasswordException':
       return 'Password must be at least 12 characters and include uppercase, lowercase, a number, and a symbol.'
+    case 'UsernameExistsException':
+      return 'An account with that email address already exists. Try signing in instead.'
+    case 'InvalidParameterException':
+      return 'One or more details could not be accepted. Check your email, phone number, and password format.'
+    case 'CodeDeliveryFailureException':
+      return 'Unable to send the verification email right now. Please try again shortly.'
     case 'CodeMismatchException':
       return 'That verification code was incorrect. Please try again.'
     case 'ExpiredCodeException':

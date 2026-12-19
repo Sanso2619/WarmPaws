@@ -83,17 +83,17 @@ Resources:
   # A. Amazon Cognito — Shelter Personnel Identity & Verification Groups
   # ---------------------------------------------------------------------------
   # Security note:
-  # Public self-registration is disabled (`AllowAdminCreateUserOnly: true`).
-  # Shelter accounts must be provisioned through an approval-controlled process
-  # and placed into `verified_shelters`. Future protected Lambdas MUST also
-  # verify Cognito group membership and SheltersTable.verificationStatus
-  # before returning or mutating any shelter data.
+  # Self-service sign-up is enabled (`AllowAdminCreateUserOnly: false`) so new
+  # shelters can register and verify their email. Email confirmation NEVER
+  # grants `verified_shelters` group membership or operational API access.
+  # Every protected shelter route checks BOTH `verified_shelters` membership
+  # AND SheltersTable.verificationStatus === 'verified'.
   ShelterUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
       UserPoolName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-users'
       AdminCreateUserConfig:
-        AllowAdminCreateUserOnly: true
+        AllowAdminCreateUserOnly: false
       UsernameAttributes:
         - email
       AutoVerifiedAttributes:
@@ -1230,6 +1230,104 @@ Resources:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
           - '@aws-sdk/client-cognito-identity-provider'
+
+  # ---------------------------------------------------------------------------
+  # C12. AWS Lambda — Self-Service Shelter Profile (Pending Registration)
+  # ---------------------------------------------------------------------------
+  ShelterProfileLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-shelter-profile'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ShelterProfileExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-profile-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShelterProfileLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt ShelterProfileLogGroup.Arn
+                  - !Sub '${ShelterProfileLogGroup.Arn}:*'
+        - PolicyName: ShelterProfileDynamoDbPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                Resource:
+                  - !GetAtt SheltersTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${SheltersTable.Arn}/index/OwnerUserIdIndex'
+                  - !Sub '${SheltersTable.Arn}/index/OrganisationCodeIndex'
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  ShelterProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-profile'
+      Description: Authenticated self-service shelter profile creation (pending) and lookup API.
+      CodeUri: src/functions/shelter-profile/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt ShelterProfileExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ShelterProfileLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          SHELTERS_TABLE_NAME: !Ref SheltersTable
+      Events:
+        ShelterProfileGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/profile
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        ShelterProfileRegister:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/register
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
 
   # ---------------------------------------------------------------------------
   # C10. AWS Lambda — Async Animal Photo Sanitisation (Sharp / Least Privilege)

@@ -8,6 +8,7 @@ import SafetyPage from '@/pages/SafetyPage'
 import CitizenHome from '@/pages/citizen/CitizenHome'
 import TrackReportPage from '@/pages/TrackReportPage'
 import ShelterLoginPage from '@/pages/shelter/ShelterLoginPage'
+import ShelterRegisterPage from '@/pages/shelter/ShelterRegisterPage'
 import ShelterDashboard from '@/pages/shelter/ShelterDashboard'
 import ShelterCaseDetail from '@/pages/shelter/ShelterCaseDetail'
 import ShelterResourcesPage from '@/pages/shelter/ShelterResourcesPage'
@@ -40,6 +41,10 @@ export const router = createBrowserRouter([
   {
     path: '/shelter/login',
     element: <ShelterLoginPage />,
+  },
+  {
+    path: '/shelter/register',
+    element: <ShelterRegisterPage />,
   },
   {
     path: '/shelter',

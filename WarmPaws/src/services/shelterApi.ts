@@ -439,14 +439,53 @@ export function formatShelterApiError(failure: ApiFailure): string {
   return failure.message
 }
 
+export interface SelfRegisterShelterRequest {
+  shelterName: string
+  contactEmail?: string
+  contactPhone: string
+  primaryRegion?: string
+}
+
+export interface ShelterProfileResponse {
+  shelterId: string
+  organisationCode: string
+  shelterName: string
+  contactEmail: string
+  contactPhone?: string
+  primaryRegion: string
+  verificationStatus: 'pending' | 'verified' | 'suspended'
+  createdAt: string
+  updatedAt?: string
+}
+
+export function isShelterProfileResponse(raw: unknown): raw is ShelterProfileResponse {
+  if (!isPlainObject(raw)) return false
+  return (
+    typeof raw.shelterId === 'string' &&
+    typeof raw.organisationCode === 'string' &&
+    typeof raw.shelterName === 'string' &&
+    typeof raw.contactEmail === 'string' &&
+    typeof raw.primaryRegion === 'string' &&
+    (raw.verificationStatus === 'pending' ||
+      raw.verificationStatus === 'verified' ||
+      raw.verificationStatus === 'suspended') &&
+    typeof raw.createdAt === 'string'
+  )
+}
+
 export interface ShelterApiDeps {
   getAccessToken: () => Promise<string | null>
+  getIdToken?: () => Promise<string | null>
   onUnauthorized?: () => void
   onForbidden?: (message: string) => void
 }
 
 export interface ShelterApi {
   readonly isConfigured: boolean
+  getProfile(signal?: AbortSignal): Promise<ApiResult<ShelterProfileResponse>>
+  registerProfile(
+    input: SelfRegisterShelterRequest,
+  ): Promise<ApiResult<ShelterProfileResponse>>
   listCases(
     params: ListShelterCasesParams,
     signal?: AbortSignal,
@@ -500,8 +539,11 @@ export function createShelterApi(client: ApiClient, deps: ShelterApiDeps): Shelt
       }
     }
 
-    const accessToken = await deps.getAccessToken()
-    if (!accessToken || /\s/.test(accessToken)) {
+    // API Gateway HTTP API JWT authorizer validates `aud` against ShelterUserPoolClient.
+    // Cognito ID tokens contain `aud`, `sub`, `email`, `email_verified`, and `cognito:groups`
+    // (whereas Cognito access tokens omit `aud` and use `client_id`).
+    const token = deps.getIdToken ? await deps.getIdToken() : await deps.getAccessToken()
+    if (!token || /\s/.test(token)) {
       deps.onUnauthorized?.()
       return {
         ok: false,
@@ -517,7 +559,7 @@ export function createShelterApi(client: ApiClient, deps: ShelterApiDeps): Shelt
       body: options.body,
       signal: options.signal,
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
       },
       validate: options.validate,
     })
@@ -533,8 +575,65 @@ export function createShelterApi(client: ApiClient, deps: ShelterApiDeps): Shelt
     return result
   }
 
+  async function profileRequest<T>(
+    path: string,
+    options: {
+      method?: 'GET' | 'POST'
+      body?: unknown
+      signal?: AbortSignal
+      validate: (raw: unknown) => raw is T
+    },
+  ): Promise<ApiResult<T>> {
+    if (!client.isConfigured) {
+      return {
+        ok: false,
+        kind: 'not_configured',
+        message:
+          'The WarmPaws API is not configured yet. Set VITE_API_BASE_URL to connect the Shelter Portal.',
+      }
+    }
+
+    // Profile/register endpoints require email + email_verified claims from the ID token.
+    const token = deps.getIdToken ? await deps.getIdToken() : await deps.getAccessToken()
+    if (!token || /\s/.test(token)) {
+      return {
+        ok: false,
+        kind: 'http_error',
+        status: 401,
+        errorCode: 'session_expired',
+        message: 'Please sign in again to continue.',
+      }
+    }
+
+    return client.request<T>(path, {
+      method: options.method,
+      body: options.body,
+      signal: options.signal,
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      validate: options.validate,
+    })
+  }
+
   return {
     isConfigured: client.isConfigured,
+
+    getProfile(signal) {
+      return profileRequest<ShelterProfileResponse>('/shelter/profile', {
+        method: 'GET',
+        signal,
+        validate: isShelterProfileResponse,
+      })
+    },
+
+    registerProfile(input) {
+      return profileRequest<ShelterProfileResponse>('/shelter/register', {
+        method: 'POST',
+        body: input,
+        validate: isShelterProfileResponse,
+      })
+    },
 
     listCases(params, signal) {
       const search = new URLSearchParams()

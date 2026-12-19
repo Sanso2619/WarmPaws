@@ -74,6 +74,7 @@ Globals:
       - arm64
     MemorySize: 128
     Timeout: 10
+    CodeUri: .
     Tags:
       Application: WarmPaws
       Environment: !Ref EnvironmentName
@@ -304,7 +305,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-health'
       Description: Public API liveness probe for WarmPaws HTTP API.
-      CodeUri: src/functions/health/
       Handler: app.handler
       Timeout: 5
       Role: !GetAtt HealthCheckExecutionRole.Arn
@@ -331,7 +331,7 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/health/app.ts
 
   # ---------------------------------------------------------------------------
   # C2. AWS Lambda — Public Rescue Report Submission (Least-Privilege Role)
@@ -415,7 +415,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-create-report'
       Description: Public animal rescue report submission handler (POST /reports).
-      CodeUri: src/functions/create-report/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt CreateReportExecutionRole.Arn
@@ -445,12 +444,13 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/create-report/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
           - '@aws-sdk/client-s3'
           - '@aws-sdk/client-lambda'
+          - '@aws-sdk/client-sesv2'
 
   # ---------------------------------------------------------------------------
   # C3. AWS Lambda — Secure Public Report Tracking (Least-Privilege Role)
@@ -504,7 +504,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-track-report'
       Description: Secure public animal rescue report tracking handler (GET /track/{caseId}).
-      CodeUri: src/functions/track-report/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt TrackReportExecutionRole.Arn
@@ -531,9 +530,10 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/track-report/app.ts
         External:
-          - '@aws-sdk/*'
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
 
   # ---------------------------------------------------------------------------
   # C4. AWS Lambda — Public Presigned Photo Upload URL (Least Privilege)
@@ -587,7 +587,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-presign-upload'
       Description: Public presigned S3 upload URL generator (POST /uploads/presign).
-      CodeUri: src/functions/presign-upload/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt PresignUploadExecutionRole.Arn
@@ -614,7 +613,7 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/presign-upload/app.ts
         External:
           - '@aws-sdk/client-s3'
 
@@ -706,7 +705,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-cases'
       Description: Verified shelter case listing, detail, decision, and status update API.
-      CodeUri: src/functions/shelter-cases/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt ShelterCasesExecutionRole.Arn
@@ -760,10 +758,13 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/shelter-cases/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-s3'
+          - '@aws-sdk/client-lambda'
+          - '@aws-sdk/client-sesv2'
 
   # ---------------------------------------------------------------------------
   # C6. AWS Lambda — Shelter Resources API (Verified Shelters Only)
@@ -830,7 +831,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-resources'
       Description: Verified shelter inventory CRUD and safe stock update API.
-      CodeUri: src/functions/shelter-resources/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt ShelterResourcesExecutionRole.Arn
@@ -882,7 +882,7 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/shelter-resources/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
@@ -946,7 +946,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-community-items'
       Description: Public community protection items API with platform-approver moderation.
-      CodeUri: src/functions/community-items/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt CommunityItemsExecutionRole.Arn
@@ -997,7 +996,7 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/community-items/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
@@ -1059,7 +1058,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-insights'
       Description: Verified shelter aggregated area insights API (GET /shelter/insights).
-      CodeUri: src/functions/shelter-insights/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt ShelterInsightsExecutionRole.Arn
@@ -1089,7 +1087,7 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/shelter-insights/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
@@ -1166,7 +1164,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-admin-shelters'
       Description: Platform-owner shelter onboarding, Cognito invite, and verification API.
-      CodeUri: src/functions/admin-shelters/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt AdminSheltersExecutionRole.Arn
@@ -1226,7 +1223,7 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/admin-shelters/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
@@ -1300,7 +1297,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-profile'
       Description: Authenticated self-service shelter profile auto-activation (email-verified) and lookup API.
-      CodeUri: src/functions/shelter-profile/
       Handler: app.handler
       Timeout: 10
       Role: !GetAtt ShelterProfileExecutionRole.Arn
@@ -1336,7 +1332,7 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/shelter-profile/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
@@ -1414,7 +1410,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-process-photo'
       Description: Async photo validation, resizing, re-encoding, and EXIF/GPS stripping worker.
-      CodeUri: src/functions/process-photo/
       Handler: app.handler
       MemorySize: 512
       Timeout: 30
@@ -1427,18 +1422,7 @@ Resources:
           PHOTOS_BUCKET_NAME: !Ref AnimalPhotosBucket
           REPORTS_TABLE_NAME: !Ref ReportsTable
     Metadata:
-      BuildMethod: esbuild
-      BuildProperties:
-        Minify: true
-        Target: es2022
-        Sourcemap: true
-        EntryPoints:
-          - app.ts
-        External:
-          - '@aws-sdk/client-dynamodb'
-          - '@aws-sdk/lib-dynamodb'
-          - '@aws-sdk/client-s3'
-          - sharp
+      BuildMethod: makefile
 
   # ---------------------------------------------------------------------------
   # C11. AWS Lambda — Async Email Notifications (Amazon SES v2 / Least Privilege)
@@ -1527,7 +1511,6 @@ Resources:
     Properties:
       FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-send-notification'
       Description: Async lifecycle email notification worker (Amazon SES v2, idempotent).
-      CodeUri: src/functions/send-notification/
       Handler: app.handler
       Timeout: 15
       Role: !GetAtt SendNotificationExecutionRole.Arn
@@ -1548,10 +1531,11 @@ Resources:
         Target: es2022
         Sourcemap: true
         EntryPoints:
-          - app.ts
+          - src/functions/send-notification/app.ts
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-lambda'
           - '@aws-sdk/client-sesv2'
 
   # ---------------------------------------------------------------------------

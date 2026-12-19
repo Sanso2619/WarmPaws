@@ -197,7 +197,10 @@ test('rejects unauthenticated callers, non-group users, substring-spoofed groups
 })
 
 test('GET /shelter/cases filters, paginates, enforces shelterId isolation, and rejects tampered cursors', async () => {
-  const incomingRecord = makeReport()
+  const incomingRecord = makeReport({
+    processedImageKey: 'uploads/processed/0123456789abcdef0123456789abcdef.jpg',
+    imageProcessingStatus: 'ready',
+  })
   const mineRecord = makeReport({
     caseId: CASE_SHELTER_A,
     status: 'accepted',
@@ -256,6 +259,7 @@ test('GET /shelter/cases filters, paginates, enforces shelterId isolation, and r
   assert.equal(incomingBody.scope, 'incoming')
   assert.equal(incomingBody.items.length, 1)
   assert.equal(incomingBody.items[0].hasPhoto, true)
+  assert.equal(incomingBody.items[0].photoStatus, 'ready')
   assert.equal('trackingTokenHash' in incomingBody.items[0], false)
   assert.equal('reporterContact' in incomingBody.items[0], false)
   assert.ok(incomingBody.nextCursor)
@@ -291,9 +295,24 @@ test('GET /shelter/cases filters, paginates, enforces shelterId isolation, and r
   assert.equal(badCursorResp.statusCode, 400)
 })
 
-test('GET /shelter/cases/{caseId} returns private details + short-lived photo URL for authorised case and blocks other shelters', async () => {
+test('GET /shelter/cases/{caseId} serves only processed photo URLs and never pending originals', async () => {
   const cases = new Map<string, RescueReportRecord>([
-    [CASE_UNASSIGNED, makeReport()],
+    [
+      CASE_UNASSIGNED,
+      makeReport({
+        processedImageKey: 'uploads/processed/0123456789abcdef0123456789abcdef.jpg',
+        imageProcessingStatus: 'ready',
+      }),
+    ],
+    [
+      CASE_SHELTER_A,
+      makeReport({
+        caseId: CASE_SHELTER_A,
+        status: 'accepted',
+        assignedShelterId: 'shelter-a',
+        imageProcessingStatus: 'pending',
+      }),
+    ],
     [
       CASE_SHELTER_B,
       makeReport({
@@ -305,6 +324,7 @@ test('GET /shelter/cases/{caseId} returns private details + short-lived photo UR
     ],
   ])
 
+  let presignCalls = 0
   const app = createShelterCasesHandler({
     sheltersRepository: {
       async getShelterByOwnerUserId() {
@@ -319,7 +339,8 @@ test('GET /shelter/cases/{caseId} returns private details + short-lived photo UR
     },
     photosReadRepository: {
       async createPresignedReadUrl(key, expiresIn) {
-        assert.equal(key, 'uploads/pending/0123456789abcdef0123456789abcdef.jpg')
+        presignCalls += 1
+        assert.equal(key, 'uploads/processed/0123456789abcdef0123456789abcdef.jpg')
         assert.equal(expiresIn, 300)
         return 'https://private-bucket.s3.example/presigned-get?X-Amz-Expires=300'
       },
@@ -339,11 +360,29 @@ test('GET /shelter/cases/{caseId} returns private details + short-lived photo UR
   )
   assert.equal(okResp.statusCode, 200)
   const detail = JSON.parse(okResp.body) as Record<string, unknown>
+  assert.equal(detail.photoStatus, 'ready')
   assert.equal(detail.reporterContact, '+91-90000-00000')
   assert.deepEqual(detail.coordinates, { lat: 28.5931, lng: 77.2194 })
   assert.equal(detail.photoPresignedUrl, 'https://private-bucket.s3.example/presigned-get?X-Amz-Expires=300')
   assert.equal(detail.photoExpiresIn, 300)
   assert.equal('trackingTokenHash' in detail, false)
+  assert.equal(presignCalls, 1)
+
+  // Pending photo MUST NOT produce a presigned URL to uploads/pending/.
+  const pendingResp = await app(
+    makeEvent({
+      method: 'GET',
+      path: `/shelter/cases/${CASE_SHELTER_A}`,
+      routeKey: 'GET /shelter/cases/{caseId}',
+      pathParameters: { caseId: CASE_SHELTER_A },
+      claims: { sub: 'sub-shelter-a', 'cognito:groups': ['verified_shelters'] },
+    }),
+  )
+  assert.equal(pendingResp.statusCode, 200)
+  const pendingDetail = JSON.parse(pendingResp.body) as Record<string, unknown>
+  assert.equal(pendingDetail.photoStatus, 'pending')
+  assert.equal('photoPresignedUrl' in pendingDetail, false)
+  assert.equal(presignCalls, 1)
 
   // Another shelter's case is denied with 404 (no data leakage).
   const blockedResp = await app(

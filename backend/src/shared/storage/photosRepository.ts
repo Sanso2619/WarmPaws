@@ -7,6 +7,7 @@ import type {
 import {
   getExpectedContentTypeForKey,
   hasValidImageSignature,
+  isValidProcessedImageKey,
   MAX_PHOTO_BYTES,
   normalizeContentType,
   type AllowedPhotoContentType,
@@ -208,7 +209,8 @@ export function createS3PhotosReadPresignRepository(bucketName: string): PhotosR
 
   return {
     async createPresignedReadUrl(key: string, expiresInSeconds: number): Promise<string> {
-      if (!key.startsWith('uploads/pending/') && !key.startsWith('reports/')) {
+      // Shelters may ONLY read sanitised images under `uploads/processed/`.
+      if (!isValidProcessedImageKey(key)) {
         throw new Error('unsupported_photo_key_prefix')
       }
       const { s3Client, GetObjectCommand, getSignedUrl } = await getBundle()

@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { PRESIGN_EXPIRES_IN_SECONDS } from '../../shared/photos/policy.ts'
+import {
+  isValidProcessedImageKey,
+  PRESIGN_EXPIRES_IN_SECONDS,
+} from '../../shared/photos/policy.ts'
 import { isValidCaseId } from '../../shared/reports/tracking.ts'
 import { authorizeVerifiedShelter } from '../../shared/shelter/auth.ts'
 import {
@@ -10,6 +13,10 @@ import {
   parseListCasesQuery,
   parseStatusUpdateRequest,
 } from '../../shared/shelter/workflow.ts'
+import {
+  createLambdaNotificationDispatcher,
+  type NotificationDispatcher,
+} from '../../shared/storage/notificationsRepository.ts'
 import {
   createS3PhotosReadPresignRepository,
   type PhotosReadPresignRepository,
@@ -39,6 +46,7 @@ export interface ShelterCasesDeps {
   sheltersRepository: SheltersReadRepository
   casesRepository: ShelterCasesRepository
   photosReadRepository?: PhotosReadPresignRepository
+  notificationDispatcher?: NotificationDispatcher
   now?: () => Date
   generateNoteId?: () => string
   photoExpiresInSeconds?: number
@@ -81,7 +89,23 @@ function jsonResponse(
   }
 }
 
+function resolvePhotoStatus(
+  record: RescueReportRecord,
+): 'none' | 'pending' | 'ready' | 'failed' {
+  if (
+    record.imageProcessingStatus === 'ready' &&
+    record.processedImageKey &&
+    isValidProcessedImageKey(record.processedImageKey)
+  ) {
+    return 'ready'
+  }
+  if (record.imageProcessingStatus === 'failed') return 'failed'
+  if (record.imageKey || record.imageProcessingStatus === 'pending') return 'pending'
+  return 'none'
+}
+
 function toSummary(record: RescueReportRecord): ShelterCaseSummary {
+  const photoStatus = resolvePhotoStatus(record)
   return {
     caseId: record.caseId,
     species: record.species,
@@ -93,7 +117,8 @@ function toSummary(record: RescueReportRecord): ShelterCaseSummary {
     status: record.status,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
-    hasPhoto: Boolean(record.imageKey),
+    hasPhoto: photoStatus === 'ready',
+    photoStatus,
     ...(record.assignedShelterId ? { assignedShelterId: record.assignedShelterId } : {}),
     ...(record.assignedShelterName ? { assignedShelterName: record.assignedShelterName } : {}),
     ...(record.assignedResponderName ? { assignedResponderName: record.assignedResponderName } : {}),
@@ -141,6 +166,7 @@ function toDetail(
         }))
       : [],
     ...(record.outcomeSummary ? { outcomeSummary: record.outcomeSummary } : {}),
+    photoStatus: resolvePhotoStatus(record),
     ...(photoPresignedUrl ? { photoPresignedUrl, photoExpiresIn } : {}),
   }
 }
@@ -266,9 +292,14 @@ export function createShelterCasesHandler(deps: ShelterCasesDeps) {
         }
 
         let photoPresignedUrl: string | undefined
-        if (record.imageKey && deps.photosReadRepository) {
+        if (
+          record.imageProcessingStatus === 'ready' &&
+          record.processedImageKey &&
+          isValidProcessedImageKey(record.processedImageKey) &&
+          deps.photosReadRepository
+        ) {
           photoPresignedUrl = await deps.photosReadRepository.createPresignedReadUrl(
-            record.imageKey,
+            record.processedImageKey,
             photoExpiresIn,
           )
         }
@@ -345,6 +376,27 @@ export function createShelterCasesHandler(deps: ShelterCasesDeps) {
             },
             internalNote,
           })
+
+          // Notify reporter asynchronously if they explicitly opted into email updates.
+          // Never fail or roll back the decision on notification dispatch errors.
+          if (
+            deps.notificationDispatcher &&
+            (updated.status === 'accepted' || updated.status === 'declined')
+          ) {
+            try {
+              await deps.notificationDispatcher.dispatch({
+                eventType: 'status_changed',
+                caseId,
+                status: updated.status,
+              })
+            } catch (notifyError) {
+              logger.error('shelter_decision_notification_dispatch_failed', {
+                requestId,
+                caseId,
+                errorName: notifyError instanceof Error ? notifyError.name : 'unknown_error',
+              })
+            }
+          }
 
           logger.info('shelter_case_decided', {
             requestId,
@@ -458,6 +510,27 @@ export function createShelterCasesHandler(deps: ShelterCasesDeps) {
             assignedResponderName: parsed.value.assignedResponderName,
           })
 
+          if (
+            deps.notificationDispatcher &&
+            (updated.status === 'en_route' ||
+              updated.status === 'rescued' ||
+              updated.status === 'closed')
+          ) {
+            try {
+              await deps.notificationDispatcher.dispatch({
+                eventType: 'status_changed',
+                caseId,
+                status: updated.status,
+              })
+            } catch (notifyError) {
+              logger.error('shelter_status_notification_dispatch_failed', {
+                requestId,
+                caseId,
+                errorName: notifyError instanceof Error ? notifyError.name : 'unknown_error',
+              })
+            }
+          }
+
           logger.info('shelter_case_status_updated', {
             requestId,
             shelterId: identity.shelterId,
@@ -530,11 +603,15 @@ export async function handler(event: HttpApiEvent): Promise<HttpApiResponse> {
   }
 
   if (!defaultHandler) {
+    const sendNotificationArn = process.env.SEND_NOTIFICATION_FUNCTION_ARN?.trim()
     defaultHandler = createShelterCasesHandler({
       sheltersRepository: createDynamoDbSheltersReadRepository(sheltersTableName),
       casesRepository: createDynamoDbShelterCasesRepository(reportsTableName),
       photosReadRepository: photosBucketName
         ? createS3PhotosReadPresignRepository(photosBucketName)
+        : undefined,
+      notificationDispatcher: sendNotificationArn
+        ? createLambdaNotificationDispatcher(sendNotificationArn)
         : undefined,
     })
   }

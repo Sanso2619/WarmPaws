@@ -6,6 +6,14 @@ import {
 import { calculateUrgency, formatUrgencyKey } from '../../shared/reports/urgency.ts'
 import { parseAndValidateCreateReport } from '../../shared/reports/validation.ts'
 import {
+  createLambdaNotificationDispatcher,
+  type NotificationDispatcher,
+} from '../../shared/storage/notificationsRepository.ts'
+import {
+  createLambdaPhotoProcessingDispatcher,
+  type PhotoProcessingDispatcher,
+} from '../../shared/storage/photoProcessingRepository.ts'
+import {
   createS3PendingPhotosVerifier,
   type PendingPhotosVerifier,
 } from '../../shared/storage/photosRepository.ts'
@@ -27,6 +35,8 @@ const MAX_CASE_ID_ATTEMPTS = 3
 export interface CreateReportDeps {
   repository: ReportsRepository
   photosVerifier?: PendingPhotosVerifier
+  photoProcessingDispatcher?: PhotoProcessingDispatcher
+  notificationDispatcher?: NotificationDispatcher
   now?: () => Date
   generateCaseId?: () => string
   generateTrackingToken?: () => string
@@ -189,6 +199,8 @@ export function createReportHandler(deps: CreateReportDeps) {
         trackingTokenHash,
         createdAt,
         updatedAt: createdAt,
+        reportPartition: 'REPORT',
+        neighbourhoodKey: input.neighbourhood.trim().toLowerCase().replace(/\s+/g, ' '),
         neighbourhood: input.neighbourhood,
         locationLabel: input.locationLabel,
         coordinates: input.coordinates,
@@ -199,7 +211,12 @@ export function createReportHandler(deps: CreateReportDeps) {
         notes: input.notes,
         ...(input.ambientTempC !== undefined ? { ambientTempC: input.ambientTempC } : {}),
         ...(input.windKph !== undefined ? { windKph: input.windKph } : {}),
-        ...(input.imageKey ? { imageKey: input.imageKey } : {}),
+        ...(input.imageKey
+          ? {
+              imageKey: input.imageKey,
+              imageProcessingStatus: 'pending' as const,
+            }
+          : {}),
         urgency,
         urgencyKey,
         status: 'submitted',
@@ -212,10 +229,46 @@ export function createReportHandler(deps: CreateReportDeps) {
         ],
         internalNotes: [],
         ...(input.reporterContact ? { reporterContact: input.reporterContact } : {}),
+        ...(input.reporterEmail ? { reporterEmail: input.reporterEmail } : {}),
+        emailUpdatesOptIn: input.emailUpdatesOptIn === true,
       }
 
       try {
         await deps.repository.putNewReport(record)
+
+        // Asynchronously notify matching verified, opted-in shelters.
+        // Failures must never roll back or break report submission.
+        if (deps.notificationDispatcher) {
+          try {
+            await deps.notificationDispatcher.dispatch({
+              eventType: 'new_report',
+              caseId,
+            })
+          } catch (notifyError) {
+            logger.error('report_notification_dispatch_failed', {
+              requestId,
+              caseId,
+              errorName: notifyError instanceof Error ? notifyError.name : 'unknown_error',
+            })
+          }
+        }
+
+        // Asynchronously decode, sanitise, and strip metadata in ProcessPhotoFunction.
+        // Never block or fail life-safety report submission on dispatch errors.
+        if (input.imageKey && deps.photoProcessingDispatcher) {
+          try {
+            await deps.photoProcessingDispatcher.dispatch({
+              caseId,
+              sourceKey: input.imageKey,
+            })
+          } catch (dispatchError) {
+            logger.error('report_photo_dispatch_failed', {
+              requestId,
+              caseId,
+              errorName: dispatchError instanceof Error ? dispatchError.name : 'unknown_error',
+            })
+          }
+        }
 
         // Log strictly non-sensitive operational metadata (never contact, exact coords, notes, or token).
         logger.info('report_created', {
@@ -308,10 +361,18 @@ export async function handler(event: HttpApiEvent): Promise<HttpApiResponse> {
 
   if (!defaultHandler) {
     const photosBucketName = process.env.PHOTOS_BUCKET_NAME?.trim()
+    const processPhotoArn = process.env.PROCESS_PHOTO_FUNCTION_ARN?.trim()
+    const sendNotificationArn = process.env.SEND_NOTIFICATION_FUNCTION_ARN?.trim()
     defaultHandler = createReportHandler({
       repository: createDynamoDbReportsRepository(tableName),
       photosVerifier: photosBucketName
         ? createS3PendingPhotosVerifier(photosBucketName)
+        : undefined,
+      photoProcessingDispatcher: processPhotoArn
+        ? createLambdaPhotoProcessingDispatcher(processPhotoArn)
+        : undefined,
+      notificationDispatcher: sendNotificationArn
+        ? createLambdaNotificationDispatcher(sendNotificationArn)
         : undefined,
     })
   }

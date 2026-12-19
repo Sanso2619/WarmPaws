@@ -82,6 +82,8 @@ export interface CreateReportRequest {
   windKph?: number
   imageKey?: string
   reporterContact?: string
+  reporterEmail?: string
+  emailUpdatesOptIn?: boolean
 }
 
 /**
@@ -158,6 +160,7 @@ export interface ShelterCaseSummary {
   createdAt: string
   updatedAt: string
   hasPhoto: boolean
+  photoStatus: 'none' | 'pending' | 'ready' | 'failed'
   assignedShelterId?: string
   assignedShelterName?: string
   assignedResponderName?: string
@@ -210,6 +213,7 @@ export interface ShelterCaseDetailResponse {
     text: string
   }>
   outcomeSummary?: string
+  photoStatus: 'none' | 'pending' | 'ready' | 'failed'
   photoPresignedUrl?: string
   photoExpiresIn?: number
 }
@@ -281,4 +285,185 @@ export interface UpdateShelterResourceRequest {
 export interface DeleteShelterResourceResponse {
   resourceId: string
   deleted: true
+}
+
+export type CommunityPublicItemType =
+  | 'sighting'
+  | 'winter_hazard'
+  | 'feeding_station'
+  | 'water_station'
+
+export type CommunityModerationDecision = 'approve' | 'reject'
+
+/** Public-safe community item view (approximate coords, no contact/moderation fields). */
+export interface PublicCommunityItemView {
+  itemId: string
+  itemType: CommunityPublicItemType
+  neighbourhood: string
+  locationLabel: string
+  approximateCoordinates: Coordinates
+  species?: Species
+  description: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CommunityItemListResponse {
+  items: PublicCommunityItemView[]
+  nextCursor?: string
+}
+
+export interface CreateCommunityItemRequest {
+  itemType: CommunityPublicItemType
+  neighbourhood: string
+  locationLabel: string
+  coordinates: Coordinates
+  species?: Species
+  description: string
+}
+
+export interface CreateCommunityItemResponse {
+  itemId: string
+  itemType: CommunityPublicItemType
+  moderationStatus: 'pending'
+  createdAt: string
+  message: string
+}
+
+export interface ModerateCommunityItemRequest {
+  decision: CommunityModerationDecision
+  note?: string
+}
+
+export interface ModerateCommunityItemResponse {
+  itemId: string
+  moderationStatus: 'approved' | 'rejected'
+  moderatedAt: string
+}
+
+export type InsightsPeriodDays = 7 | 30 | 90
+export type AreaRiskClassification = 'insufficient_data' | 'low' | 'moderate' | 'high' | 'critical'
+
+export interface ShelterInsightsResponse {
+  area: string | null
+  periodDays: InsightsPeriodDays
+  windowStart: string
+  windowEnd: string
+  generatedAt: string
+  rescueDemand: {
+    totalReports: number
+    byUrgency: Record<UrgencyLevel, number>
+    byStatus: Record<ReportStatus, number>
+    openCases: number
+    resolvedCases: number
+  }
+  communityProtection: {
+    totalApprovedItems: number
+    byType: Record<CommunityPublicItemType, number>
+    recurringHazardAreas: Array<{
+      area: string
+      hazardCount: number
+    }>
+  }
+  resourceNeeds: {
+    totalItems: number
+    shortageCount: number
+    healthyCount: number
+    lowStockCategories: Array<{
+      category: ShelterResourceCategory
+      shortageItems: number
+      totalShortfall: number
+    }>
+  }
+  areaRiskSummary: {
+    classification: AreaRiskClassification
+    score: number | null
+    methodology: 'explainable_heuristic'
+    disclaimer: string
+    factors: Array<{
+      factor: string
+      detail: string
+      points: number
+    }>
+  }
+  dataCoverage: {
+    reportsIndexedByDate: true
+    communityModerationScope: 'approved_only'
+    isPartial: boolean
+    truncatedSources: Array<'reports' | 'community_items'>
+    note: string
+  }
+}
+
+export type ShelterVerificationDecision = 'approve' | 'reject'
+
+export interface AdminShelterView {
+  shelterId: string
+  organisationCode: string
+  shelterName: string
+  verificationStatus: 'pending' | 'verified' | 'suspended'
+  primaryRegion: string
+  contactEmail: string
+  contactPhone?: string
+  verificationSummary?: string
+  verificationNote?: string
+  invitedEmail?: string
+  hasAssignedUser: boolean
+  createdAt: string
+  updatedAt?: string
+  verifiedAt?: string
+  rejectedAt?: string
+}
+
+export interface AdminShelterListResponse {
+  status: 'pending' | 'verified' | 'suspended'
+  items: AdminShelterView[]
+}
+
+export interface CreateShelterRequest {
+  shelterName: string
+  organisationCode: string
+  contactEmail: string
+  contactPhone?: string
+  primaryRegion: string
+  verificationSummary: string
+}
+
+export interface InviteShelterUserRequest {
+  email: string
+}
+
+export interface InviteShelterUserResponse {
+  shelterId: string
+  invitedEmail: string
+  userAssigned: true
+  addedToVerifiedGroup: boolean
+  verifiedGroupSynced: boolean
+  databaseVerificationStatus: 'pending' | 'verified' | 'suspended'
+  verificationStatus: 'pending' | 'verified' | 'suspended'
+}
+
+export interface ShelterVerificationDecisionRequest {
+  decision: ShelterVerificationDecision
+  note?: string
+}
+
+export interface ShelterVerificationDecisionResponse {
+  shelterId: string
+  verificationStatus: 'verified' | 'suspended'
+  databaseVerificationStatus: 'verified' | 'suspended'
+  decidedAt: string
+  verifiedGroupUpdated: boolean
+  verifiedGroupSynced: boolean
+  syncNote?: string
+}
+
+export interface SyncShelterAccessResponse {
+  shelterId: string
+  verificationStatus: 'pending' | 'verified' | 'suspended'
+  databaseVerificationStatus: 'pending' | 'verified' | 'suspended'
+  verifiedGroupSynced: boolean
+  verifiedGroupUpdated: boolean
+  action: 'ensured_present' | 'ensured_absent' | 'none'
+  message: string
 }

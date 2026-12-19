@@ -6,6 +6,10 @@ export type AllowedPhotoContentType = 'image/jpeg' | 'image/png' | 'image/webp'
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024 // 5 MiB
 export const PRESIGN_EXPIRES_IN_SECONDS = 300 // 5 minutes
 export const PENDING_UPLOAD_PREFIX = 'uploads/pending/'
+export const PROCESSED_UPLOAD_PREFIX = 'uploads/processed/'
+export const MAX_INPUT_IMAGE_DIMENSION = 10_000
+export const MAX_INPUT_IMAGE_PIXELS = 40_000_000 // 40 MP anti-decompression-bomb limit
+export const MAX_OUTPUT_IMAGE_DIMENSION = 1_600
 
 const MAX_PRESIGN_BODY_BYTES = 4 * 1024
 
@@ -23,6 +27,7 @@ const EXT_TO_CONTENT_TYPE: Record<string, AllowedPhotoContentType> = {
 
 // Strict match for server-generated keys only: 128-bit lowercase hex + allowed extension.
 const PENDING_IMAGE_KEY_PATTERN = /^uploads\/pending\/[0-9a-f]{32}\.(jpg|png|webp)$/
+const PROCESSED_IMAGE_KEY_PATTERN = /^uploads\/processed\/[0-9a-f]{32}\.(jpg|png|webp)$/
 
 export type ParsePresignResult =
   | { ok: true; value: PresignUploadRequest }
@@ -51,6 +56,21 @@ export function generatePendingImageKey(contentType: AllowedPhotoContentType): s
 
 export function isValidPendingImageKey(key: string): boolean {
   return PENDING_IMAGE_KEY_PATTERN.test(key)
+}
+
+export function isValidProcessedImageKey(key: string): boolean {
+  return PROCESSED_IMAGE_KEY_PATTERN.test(key)
+}
+
+export function buildProcessedImageKey(
+  pendingKey: string,
+  outputContentType: AllowedPhotoContentType,
+): string | null {
+  if (!isValidPendingImageKey(pendingKey)) return null
+  const filePart = pendingKey.slice(PENDING_UPLOAD_PREFIX.length)
+  const hexId = filePart.slice(0, 32)
+  const ext = CONTENT_TYPE_TO_EXT[outputContentType]
+  return `${PROCESSED_UPLOAD_PREFIX}${hexId}.${ext}`
 }
 
 export function getExpectedContentTypeForKey(key: string): AllowedPhotoContentType | null {

@@ -43,8 +43,19 @@ Parameters:
       - 365
     Description: CloudWatch Logs retention window in days (defaults to 7 days for development).
 
+  SesFromEmail:
+    Type: String
+    Default: ''
+    Description: Optional verified Amazon SES sender email address. Leave empty to disable outbound email delivery safely.
+
+  SesConfigurationSet:
+    Type: String
+    Default: ''
+    Description: Optional Amazon SES configuration set name for delivery metrics.
+
 Conditions:
   IsProduction: !Equals [!Ref EnvironmentName, production]
+  HasSesFromEmail: !Not [!Equals [!Ref SesFromEmail, '']]
 
 Rules:
   DisallowLocalhostDefaultOutsideDevelopment:
@@ -177,6 +188,9 @@ Resources:
         'POST /uploads/presign':
           ThrottlingBurstLimit: 10
           ThrottlingRateLimit: 5
+        'POST /community/items':
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
       AccessLogSettings:
         DestinationArn: !GetAtt ApiAccessLogGroup.Arn
         Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","routeKey":"$context.routeKey","status":"$context.status","responseLength":"$context.responseLength","latencyMs":"$context.integrationLatency","time":"$context.requestTime"}'
@@ -215,6 +229,9 @@ Resources:
   #   POST   /reports                         (implemented below; server computes urgency + trackingTokenHash)
   #   GET    /track/{caseId}                  (implemented below; requires X-Tracking-Token header)
   #   POST   /uploads/presign                 (implemented below; public short-lived S3 PUT to uploads/pending/)
+  #   GET    /community/items                 (implemented below; approved items only)
+  #   POST   /community/items                 (implemented below; enters pending moderation)
+  #   GET    /community/items/{itemId}        (implemented below; approved items only)
   #   GET    /explore                         (returns public sightings, hazards & stations)
   #   POST   /sightings                       (community sighting submission)
   #   POST   /hazards                         (community hazard submission)
@@ -233,10 +250,15 @@ Resources:
   #   POST   /shelter/resources               (implemented below; server-generated resourceId)
   #   PATCH  /shelter/resources/{resourceId}  (implemented below; conditional stock updates)
   #   DELETE /shelter/resources/{resourceId}  (implemented below; scoped delete)
-  #   GET    /shelter/insights                (regional risk & unmet needs summary)
+  #   GET    /shelter/insights                (implemented below; aggregated area insights)
   #
   # Platform approver routes (Auth: CognitoJwtAuthorizer + platform_approvers group):
-  #   POST   /admin/shelters/{shelterId}/verify
+  #   PATCH  /community/items/{itemId}/moderation (implemented below; conditional approve/reject)
+  #   GET    /admin/shelters                      (implemented below; list by verificationStatus)
+  #   POST   /admin/shelters                      (implemented below; create pending shelter)
+  #   POST   /admin/shelters/{shelterId}/invite   (implemented below; Cognito AdminCreateUser)
+  #   POST   /admin/shelters/{shelterId}/decision    (implemented below; conditional approve/reject)
+  #   POST   /admin/shelters/{shelterId}/sync-access (implemented below; idempotent group reconciliation)
 
   # ---------------------------------------------------------------------------
   # C. AWS Lambda — Initial Health-Check Function (Least-Privilege Role)
@@ -351,7 +373,7 @@ Resources:
                   - dynamodb:PutItem
                 Resource:
                   - !GetAtt ReportsTable.Arn
-        # Allows HeadObject verification ONLY on pending uploads before saving a report.
+        # Allows HeadObject + header-byte check ONLY on pending uploads before saving a report.
         - PolicyName: CreateReportPhotoVerifyPolicy
           PolicyDocument:
             Version: '2012-10-17'
@@ -361,6 +383,26 @@ Resources:
                   - s3:GetObject
                 Resource:
                   - !Sub '${AnimalPhotosBucket.Arn}/uploads/pending/*'
+        # Allows async invocation of ProcessPhotoFunction only (no wildcard ARNs).
+        - PolicyName: CreateReportInvokePhotoProcessorPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !GetAtt ProcessPhotoFunction.Arn
+        # Allows async invocation of SendNotificationFunction only.
+        - PolicyName: CreateReportInvokeNotificationPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !GetAtt SendNotificationFunction.Arn
       Tags:
         - Key: Application
           Value: WarmPaws
@@ -384,6 +426,8 @@ Resources:
           ALLOWED_ORIGIN: !Ref AllowedOrigin
           REPORTS_TABLE_NAME: !Ref ReportsTable
           PHOTOS_BUCKET_NAME: !Ref AnimalPhotosBucket
+          PROCESS_PHOTO_FUNCTION_ARN: !GetAtt ProcessPhotoFunction.Arn
+          SEND_NOTIFICATION_FUNCTION_ARN: !GetAtt SendNotificationFunction.Arn
       Events:
         ReportsPost:
           Type: HttpApi
@@ -405,6 +449,7 @@ Resources:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
           - '@aws-sdk/client-s3'
+          - '@aws-sdk/client-lambda'
 
   # ---------------------------------------------------------------------------
   # C3. AWS Lambda — Secure Public Report Tracking (Least-Privilege Role)
@@ -629,6 +674,7 @@ Resources:
                 Resource:
                   - !Sub '${ReportsTable.Arn}/index/StatusUrgencyIndex'
                   - !Sub '${ReportsTable.Arn}/index/ShelterUpdatedAtIndex'
+        # Shelters may ONLY generate short-lived presigned GET URLs for sanitised images.
         - PolicyName: ShelterCasesPhotoReadPresignPolicy
           PolicyDocument:
             Version: '2012-10-17'
@@ -637,8 +683,17 @@ Resources:
                 Action:
                   - s3:GetObject
                 Resource:
-                  - !Sub '${AnimalPhotosBucket.Arn}/uploads/pending/*'
-                  - !Sub '${AnimalPhotosBucket.Arn}/reports/*'
+                  - !Sub '${AnimalPhotosBucket.Arn}/uploads/processed/*'
+        # Allows async invocation of SendNotificationFunction for opted-in status updates.
+        - PolicyName: ShelterCasesInvokeNotificationPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !GetAtt SendNotificationFunction.Arn
       Tags:
         - Key: Application
           Value: WarmPaws
@@ -663,6 +718,7 @@ Resources:
           REPORTS_TABLE_NAME: !Ref ReportsTable
           SHELTERS_TABLE_NAME: !Ref SheltersTable
           PHOTOS_BUCKET_NAME: !Ref AnimalPhotosBucket
+          SEND_NOTIFICATION_FUNCTION_ARN: !GetAtt SendNotificationFunction.Arn
       Events:
         ShelterCasesList:
           Type: HttpApi
@@ -707,7 +763,6 @@ Resources:
         External:
           - '@aws-sdk/client-dynamodb'
           - '@aws-sdk/lib-dynamodb'
-          - '@aws-sdk/client-s3'
 
   # ---------------------------------------------------------------------------
   # C6. AWS Lambda — Shelter Resources API (Verified Shelters Only)
@@ -832,6 +887,563 @@ Resources:
           - '@aws-sdk/lib-dynamodb'
 
   # ---------------------------------------------------------------------------
+  # C7. AWS Lambda — Community Protection API (Public + Approver Moderation)
+  # ---------------------------------------------------------------------------
+  CommunityItemsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-community-items'
+      RetentionInDays: !Ref LogRetentionDays
+
+  CommunityItemsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-community-items-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: CommunityItemsLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt CommunityItemsLogGroup.Arn
+                  - !Sub '${CommunityItemsLogGroup.Arn}:*'
+        - PolicyName: CommunityItemsTablePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt CommunityItemsTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${CommunityItemsTable.Arn}/index/ModerationStatusIndex'
+                  - !Sub '${CommunityItemsTable.Arn}/index/ItemIdIndex'
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  CommunityItemsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-community-items'
+      Description: Public community protection items API with platform-approver moderation.
+      CodeUri: src/functions/community-items/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt CommunityItemsExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref CommunityItemsLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          COMMUNITY_TABLE_NAME: !Ref CommunityItemsTable
+      Events:
+        CommunityItemsList:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /community/items
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        CommunityItemsCreate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /community/items
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        CommunityItemGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /community/items/{itemId}
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        CommunityItemModerate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /community/items/{itemId}/moderation
+            Method: PATCH
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
+
+  # ---------------------------------------------------------------------------
+  # C8. AWS Lambda — Shelter Area Insights API (Verified Shelters Only)
+  # ---------------------------------------------------------------------------
+  ShelterInsightsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-shelter-insights'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ShelterInsightsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-insights-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ShelterInsightsLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt ShelterInsightsLogGroup.Arn
+                  - !Sub '${ShelterInsightsLogGroup.Arn}:*'
+        - PolicyName: ShelterInsightsReadOnlyQueryPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${SheltersTable.Arn}/index/OwnerUserIdIndex'
+                  - !Sub '${ReportsTable.Arn}/index/NeighbourhoodCreatedAtIndex'
+                  - !Sub '${ReportsTable.Arn}/index/ReportCreatedAtIndex'
+                  - !Sub '${CommunityItemsTable.Arn}/index/NeighbourhoodIndex'
+                  - !Sub '${CommunityItemsTable.Arn}/index/ModerationStatusIndex'
+                  - !GetAtt ShelterResourcesTable.Arn
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  ShelterInsightsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-shelter-insights'
+      Description: Verified shelter aggregated area insights API (GET /shelter/insights).
+      CodeUri: src/functions/shelter-insights/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt ShelterInsightsExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ShelterInsightsLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          REPORTS_TABLE_NAME: !Ref ReportsTable
+          COMMUNITY_TABLE_NAME: !Ref CommunityItemsTable
+          SHELTERS_TABLE_NAME: !Ref SheltersTable
+          RESOURCES_TABLE_NAME: !Ref ShelterResourcesTable
+      Events:
+        ShelterInsightsGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /shelter/insights
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
+
+  # ---------------------------------------------------------------------------
+  # C9. AWS Lambda — Platform-Owner Shelter Onboarding & Verification
+  # ---------------------------------------------------------------------------
+  AdminSheltersLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-admin-shelters'
+      RetentionInDays: !Ref LogRetentionDays
+
+  AdminSheltersExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-admin-shelters-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AdminSheltersLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt AdminSheltersLogGroup.Arn
+                  - !Sub '${AdminSheltersLogGroup.Arn}:*'
+        - PolicyName: AdminSheltersDynamoDbPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt SheltersTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${SheltersTable.Arn}/index/OrganisationCodeIndex'
+                  - !Sub '${SheltersTable.Arn}/index/VerificationStatusIndex'
+                  - !Sub '${SheltersTable.Arn}/index/OwnerUserIdIndex'
+        - PolicyName: AdminSheltersCognitoPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cognito-idp:AdminCreateUser
+                  - cognito-idp:AdminAddUserToGroup
+                  - cognito-idp:AdminRemoveUserFromGroup
+                Resource:
+                  - !GetAtt ShelterUserPool.Arn
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  AdminSheltersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-admin-shelters'
+      Description: Platform-owner shelter onboarding, Cognito invite, and verification API.
+      CodeUri: src/functions/admin-shelters/
+      Handler: app.handler
+      Timeout: 10
+      Role: !GetAtt AdminSheltersExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AdminSheltersLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+          SHELTERS_TABLE_NAME: !Ref SheltersTable
+          USER_POOL_ID: !Ref ShelterUserPool
+      Events:
+        AdminSheltersList:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /admin/shelters
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        AdminSheltersCreate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /admin/shelters
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        AdminSheltersInvite:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /admin/shelters/{shelterId}/invite
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        AdminSheltersDecision:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /admin/shelters/{shelterId}/decision
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+        AdminSheltersSyncAccess:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmPawsApi
+            Path: /admin/shelters/{shelterId}/sync-access
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-cognito-identity-provider'
+
+  # ---------------------------------------------------------------------------
+  # C10. AWS Lambda — Async Animal Photo Sanitisation (Sharp / Least Privilege)
+  # ---------------------------------------------------------------------------
+  # Note for Linux arm64 deployment builds:
+  # `sharp` includes native libvips binaries and is kept external during local
+  # macOS esbuild bundling. Package Linux arm64 binaries using `sam build --use-container`
+  # or a compatible Sharp Lambda Layer before deploying to AWS.
+  ProcessPhotoLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-process-photo'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ProcessPhotoExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-process-photo-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ProcessPhotoLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt ProcessPhotoLogGroup.Arn
+                  - !Sub '${ProcessPhotoLogGroup.Arn}:*'
+        - PolicyName: ProcessPhotoS3Policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:DeleteObject
+                Resource:
+                  - !Sub '${AnimalPhotosBucket.Arn}/uploads/pending/*'
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource:
+                  - !Sub '${AnimalPhotosBucket.Arn}/uploads/processed/*'
+        - PolicyName: ProcessPhotoDynamoDbPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt ReportsTable.Arn
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  ProcessPhotoFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-process-photo'
+      Description: Async photo validation, resizing, re-encoding, and EXIF/GPS stripping worker.
+      CodeUri: src/functions/process-photo/
+      Handler: app.handler
+      MemorySize: 512
+      Timeout: 30
+      Role: !GetAtt ProcessPhotoExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ProcessPhotoLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          PHOTOS_BUCKET_NAME: !Ref AnimalPhotosBucket
+          REPORTS_TABLE_NAME: !Ref ReportsTable
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-s3'
+          - sharp
+
+  # ---------------------------------------------------------------------------
+  # C11. AWS Lambda — Async Email Notifications (Amazon SES v2 / Least Privilege)
+  # ---------------------------------------------------------------------------
+  # Internal async worker only (no API Gateway route). Public callers cannot
+  # invoke it or specify recipients. Gracefully records skipped_unconfigured
+  # when SesFromEmail is empty.
+  SendNotificationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ResourcePrefix}-${EnvironmentName}-send-notification'
+      RetentionInDays: !Ref LogRetentionDays
+
+  SendNotificationExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ResourcePrefix}-${EnvironmentName}-send-notification-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SendNotificationLogsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt SendNotificationLogGroup.Arn
+                  - !Sub '${SendNotificationLogGroup.Arn}:*'
+        - PolicyName: SendNotificationDynamoDbPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource:
+                  - !GetAtt ReportsTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                Resource:
+                  - !Sub '${SheltersTable.Arn}/index/VerificationStatusIndex'
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource:
+                  - !GetAtt NotificationsTable.Arn
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Attached ONLY when SesFromEmail is configured; strictly scoped by ses:FromAddress.
+  SendNotificationSesPolicy:
+    Type: AWS::IAM::Policy
+    Condition: HasSesFromEmail
+    Properties:
+      PolicyName: SendNotificationSesSendPolicy
+      Roles:
+        - !Ref SendNotificationExecutionRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - ses:SendEmail
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesFromEmail}'
+            Condition:
+              StringEquals:
+                'ses:FromAddress': !Ref SesFromEmail
+
+  SendNotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${ResourcePrefix}-${EnvironmentName}-send-notification'
+      Description: Async lifecycle email notification worker (Amazon SES v2, idempotent).
+      CodeUri: src/functions/send-notification/
+      Handler: app.handler
+      Timeout: 15
+      Role: !GetAtt SendNotificationExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref SendNotificationLogGroup
+      Environment:
+        Variables:
+          ENVIRONMENT_NAME: !Ref EnvironmentName
+          REPORTS_TABLE_NAME: !Ref ReportsTable
+          SHELTERS_TABLE_NAME: !Ref SheltersTable
+          NOTIFICATIONS_TABLE_NAME: !Ref NotificationsTable
+          SES_FROM_EMAIL: !Ref SesFromEmail
+          SES_CONFIGURATION_SET: !Ref SesConfigurationSet
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - app.ts
+        External:
+          - '@aws-sdk/client-dynamodb'
+          - '@aws-sdk/lib-dynamodb'
+          - '@aws-sdk/client-sesv2'
+
+  # ---------------------------------------------------------------------------
   # D. Amazon DynamoDB — Application Metadata Tables
   # ---------------------------------------------------------------------------
   # Passwords, tokens, and AWS credentials are NEVER stored in DynamoDB.
@@ -861,6 +1473,12 @@ Resources:
           AttributeType: S
         - AttributeName: updatedAt
           AttributeType: S
+        - AttributeName: reportPartition
+          AttributeType: S
+        - AttributeName: neighbourhoodKey
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
       KeySchema:
         - AttributeName: caseId
           KeyType: HASH
@@ -883,6 +1501,37 @@ Resources:
               KeyType: RANGE
           Projection:
             ProjectionType: ALL
+        # Scan-free area + date range insights index (projects non-sensitive fields only).
+        - IndexName: NeighbourhoodCreatedAtIndex
+          KeySchema:
+            - AttributeName: neighbourhoodKey
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - status
+              - urgency
+              - neighbourhood
+        # Scan-free global date range insights index (projects non-sensitive fields only).
+        # Scaling note: constant hash key `reportPartition = 'REPORT'` is acceptable for
+        # development / early volume, but concentrates global writes/reads on one partition.
+        # At higher scale, migrate to time-bucketed keys (e.g. `REPORT#YYYY-MM`) or
+        # pre-aggregated daily summaries maintained via DynamoDB Streams / EventBridge.
+        - IndexName: ReportCreatedAtIndex
+          KeySchema:
+            - AttributeName: reportPartition
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - status
+              - urgency
+              - neighbourhood
+              - neighbourhoodKey
       Tags:
         - Key: Application
           Value: WarmPaws
@@ -970,6 +1619,35 @@ Resources:
           Value: !Ref EnvironmentName
 
   # Stores public community sightings, road hazards, and feeding/water stations.
+  # ---------------------------------------------------------------------------
+  # Stores idempotency and delivery-state records for async email notifications.
+  # TTL automatically expires old entries after 90 days.
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${ResourcePrefix}-${EnvironmentName}-notifications'
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: !If [IsProduction, true, false]
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProduction, true, false]
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: eventKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventKey
+          KeyType: HASH
+      Tags:
+        - Key: Application
+          Value: WarmPaws
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Stores public community sightings, road hazards, and feeding/water stations.
   CommunityItemsTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -988,6 +1666,10 @@ Resources:
           AttributeType: S
         - AttributeName: itemKey
           AttributeType: S
+        - AttributeName: itemId
+          AttributeType: S
+        - AttributeName: moderationStatus
+          AttributeType: S
         - AttributeName: neighbourhoodKey
           AttributeType: S
       KeySchema:
@@ -996,6 +1678,22 @@ Resources:
         - AttributeName: itemKey
           KeyType: RANGE
       GlobalSecondaryIndexes:
+        # Supports O(1) lookup by itemId for GET /community/items/{itemId} and moderation.
+        - IndexName: ItemIdIndex
+          KeySchema:
+            - AttributeName: itemId
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        # Supports public listing restricted strictly to moderationStatus = 'approved'.
+        - IndexName: ModerationStatusIndex
+          KeySchema:
+            - AttributeName: moderationStatus
+              KeyType: HASH
+            - AttributeName: itemKey
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
         - IndexName: NeighbourhoodIndex
           KeySchema:
             - AttributeName: neighbourhoodKey

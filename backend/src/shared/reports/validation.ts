@@ -12,7 +12,9 @@ const MAX_NEIGHBOURHOOD_LEN = 120
 const MAX_LOCATION_LABEL_LEN = 200
 const MAX_NOTES_LEN = 1000
 const MAX_CONTACT_LEN = 120
+const MAX_EMAIL_LEN = 160
 const MAX_CONDITIONS = 10
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
 const VALID_SPECIES = new Set<Species>([
   'dog',
@@ -325,6 +327,41 @@ export function parseAndValidateCreateReport(
   )
   const reporterContact = contactRaw.length > 0 ? contactRaw : undefined
 
+  let reporterEmail: string | undefined
+  if (parsed.reporterEmail !== undefined && parsed.reporterEmail !== null && parsed.reporterEmail !== '') {
+    if (typeof parsed.reporterEmail !== 'string') {
+      issues.push({ field: 'reporterEmail', message: 'reporterEmail must be a string.' })
+    } else {
+      const normalized = parsed.reporterEmail.trim().toLowerCase()
+      if (normalized.length > MAX_EMAIL_LEN || !EMAIL_PATTERN.test(normalized)) {
+        issues.push({
+          field: 'reporterEmail',
+          message: 'reporterEmail must be a valid email address.',
+        })
+      } else {
+        reporterEmail = normalized
+      }
+    }
+  }
+
+  let emailUpdatesOptIn = false
+  if (parsed.emailUpdatesOptIn !== undefined) {
+    if (typeof parsed.emailUpdatesOptIn !== 'boolean') {
+      issues.push({
+        field: 'emailUpdatesOptIn',
+        message: 'emailUpdatesOptIn must be a boolean.',
+      })
+    } else {
+      emailUpdatesOptIn = parsed.emailUpdatesOptIn
+    }
+  }
+  if (emailUpdatesOptIn && !reporterEmail) {
+    issues.push({
+      field: 'reporterEmail',
+      message: 'reporterEmail is required when emailUpdatesOptIn is true.',
+    })
+  }
+
   if (issues.length > 0 || !coordinates) {
     return {
       ok: false,
@@ -350,6 +387,8 @@ export function parseAndValidateCreateReport(
       windKph,
       imageKey,
       reporterContact,
+      ...(reporterEmail ? { reporterEmail } : {}),
+      emailUpdatesOptIn,
     },
   }
 }

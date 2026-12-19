@@ -34,7 +34,13 @@ export type ReportStatus =
 
 export type ShelterVerificationStatus = 'pending' | 'verified' | 'suspended'
 
-export type CommunityItemType = 'sighting' | 'hazard' | 'station'
+export type CommunityItemType =
+  | 'sighting'
+  | 'winter_hazard'
+  | 'feeding_station'
+  | 'water_station'
+
+export type CommunityModerationStatus = 'pending' | 'approved' | 'rejected'
 
 export interface Coordinates {
   lat: number
@@ -69,12 +75,26 @@ export interface ShelterInternalNote {
 }
 
 /** Stored item shape for the `ReportsTable` DynamoDB table. */
+export type ImageProcessingStatus = 'pending' | 'ready' | 'failed'
+
+export type ImageProcessingErrorCode =
+  | 'invalid_image'
+  | 'unsupported_format'
+  | 'too_large'
+  | 'excessive_dimensions'
+  | 'source_not_found'
+  | 'processing_error'
+
 export interface RescueReportRecord {
   caseId: string
   /** SHA-256 hash of the unguessable tracking token issued at submission. */
   trackingTokenHash: string
   createdAt: string
   updatedAt: string
+  /** Constant GSI partition key enabling scan-free date-range insights queries. */
+  reportPartition?: 'REPORT'
+  /** Normalized neighbourhood key enabling scan-free area insights queries. */
+  neighbourhoodKey?: string
   neighbourhood: string
   locationLabel: string
   coordinates: Coordinates
@@ -85,8 +105,13 @@ export interface RescueReportRecord {
   notes: string
   ambientTempC?: number
   windKph?: number
-  /** Private S3 object key (never a public URL). */
+  /** Untrusted pending S3 object key (`uploads/pending/...`). Never served to shelters. */
   imageKey?: string
+  /** Sanitised, metadata-stripped S3 object key (`uploads/processed/...`). */
+  processedImageKey?: string
+  imageProcessingStatus?: ImageProcessingStatus
+  imageProcessedAt?: string
+  imageProcessingError?: ImageProcessingErrorCode
   /** Server-derived urgency breakdown. */
   urgency: UrgencyBreakdown
   /** Denormalised sort key for `StatusUrgencyIndex` (`<paddedScore>#<createdAt>`). */
@@ -99,6 +124,10 @@ export interface RescueReportRecord {
   internalNotes: ShelterInternalNote[]
   outcomeSummary?: string
   reporterContact?: string
+  /** Optional reporter email (stored privately; NEVER used without explicit emailUpdatesOptIn === true). */
+  reporterEmail?: string
+  /** Explicit consent flag required before sending reporter status-update emails. */
+  emailUpdatesOptIn?: boolean
 }
 
 /** Safe public projection returned by future `GET /track/{caseId}`. */
@@ -131,18 +160,34 @@ export interface ShelterCaseDetailView extends PublicReportView {
 }
 
 /** Stored item shape for the `SheltersTable` DynamoDB table. */
+export interface ShelterNotificationPreferences {
+  emailNewReports: boolean
+}
+
 export interface ShelterRecord {
   shelterId: string
   /** Trusted Cognito user `sub` mapped via `OwnerUserIdIndex` (never client-supplied). */
   ownerUserId?: string
+  invitedEmail?: string
   organisationCode: string
   shelterName: string
   verificationStatus: ShelterVerificationStatus
   primaryRegion: string
+  /** Normalized region key enabling reliable shelter notification matching. */
+  primaryRegionKey?: string
   contactEmail: string
+  contactPhone?: string
+  /** Trusted server-controlled notification preferences (opt-in defaults to false). */
+  notificationPreferences?: ShelterNotificationPreferences
+  /** Internal onboarding/verification summary — NEVER returned publicly. */
+  verificationSummary?: string
+  verificationNote?: string
   createdAt: string
+  updatedAt?: string
+  createdByUserId?: string
   verifiedAt?: string
   verifiedByUserId?: string
+  rejectedAt?: string
 }
 
 /** Stored item shape for the `ShelterResourcesTable` DynamoDB table. */
@@ -169,8 +214,17 @@ export interface CommunityItemRecord {
   neighbourhoodKey: string
   neighbourhood: string
   locationLabel: string
+  /** Approximate (rounded) coordinates only — never exact private reporter locations. */
   coordinates: Coordinates
+  species?: Species
+  description: string
+  moderationStatus: CommunityModerationStatus
   createdAt: string
+  updatedAt: string
+  moderatedAt?: string
+  moderatedByUserId?: string
+  /** Internal moderation note — NEVER returned publicly. */
+  moderationNote?: string
   /** Optional epoch seconds for DynamoDB TTL auto-cleanup. */
   expiresAt?: number
   payload: Record<string, unknown>

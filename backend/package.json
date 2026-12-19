@@ -15,14 +15,18 @@
     "sam:local:health": "sam local invoke HealthCheckFunction --event events/sample-event.json"
   },
   "devDependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.1194.0",
     "@aws-sdk/client-dynamodb": "^3.1194.0",
+    "@aws-sdk/client-lambda": "^3.1194.0",
     "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/client-sesv2": "^3.1194.0",
     "@aws-sdk/lib-dynamodb": "^3.1194.0",
     "@types/node": "^22.0.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.0"
   },
   "dependencies": {
-    "@aws-sdk/s3-request-presigner": "^3.1194.0"
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
+    "sharp": "^0.35.6"
   }
 }

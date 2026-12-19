@@ -13,7 +13,7 @@ export type ShelterAuthResult =
   | { ok: true; identity: VerifiedShelterIdentity }
   | { ok: false; statusCode: 401 | 403; error: 'unauthorized' | 'forbidden'; message: string }
 
-function parseCognitoGroups(rawGroups: unknown): string[] {
+export function parseCognitoGroups(rawGroups: unknown): string[] {
   if (Array.isArray(rawGroups)) {
     return rawGroups.filter((g): g is string => typeof g === 'string').map((g) => g.trim())
   }
